@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from doc_builder import build_doc, update_versions_file
-from doc_builder.build_cache import PageCache, hash_kit_tree, page_cache_key
+from doc_builder.build_cache import PageCache, hash_kit_tree, page_cache_key, read_build_id, write_page_builds
 from doc_builder.mock_imports import get_registry_mock_deps, mock_deps
 from doc_builder.utils import (
     get_default_branch_name,
@@ -277,6 +277,11 @@ def build_command(args):
                 cached_dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(fetched.html_path, cached_dest)
 
+            # Tell the client router which build rendered each page, so that it only
+            # navigates client-side between pages of the same build (see build_cache.py)
+            build_id = read_build_id(output_path)
+            write_page_builds(output_path, build_id, reused)
+
             # Store the freshly built pages (no-op unless --html_page_cache_write)
             if page_cache is not None:
                 built = {}
@@ -286,7 +291,7 @@ def build_command(args):
                     built_html = output_path / (page.removesuffix(".mdx") + ".html")
                     if built_html.is_file():
                         built[page] = (key, built_html)
-                page_cache.store_pages(built, manifest, reused)
+                page_cache.store_pages(built, manifest, reused, build_id=build_id)
             # write markdown routes alongside the generated html output
             for relative_path, content in markdown_exports:
                 markdown_dest = output_path / relative_path

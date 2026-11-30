@@ -12,11 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from doc_builder.build_cache import PageCache, hash_kit_tree, page_cache_key, rewrite_cached_html
+from doc_builder.build_cache import (
+    FetchedPage,
+    PageCache,
+    hash_kit_tree,
+    page_cache_key,
+    read_build_id,
+    rewrite_cached_html,
+    write_page_builds,
+)
 
 
 class BuildCacheTester(unittest.TestCase):
@@ -106,3 +115,60 @@ class BuildCacheTester(unittest.TestCase):
             cache = PageCache(cache_dir, package="accelerate", version="main", language="en", write=False)
             cache.store_pages({"index.mdx": (key, html)}, manifest={}, reused={})
             self.assertEqual(cache.load_manifest(), {})
+
+    def test_build_id_roundtrips_through_the_manifest(self):
+        with tempfile.TemporaryDirectory() as cache_dir, tempfile.TemporaryDirectory() as build_dir:
+            html = Path(build_dir) / "quicktour.html"
+            html.write_text("<p>hi</p>", encoding="utf-8")
+            key = page_cache_key("mdx", "kithash", "accelerate", "main", "en")
+            writer = PageCache(cache_dir, package="accelerate", version="main", language="en", write=True)
+            writer.store_pages({"quicktour.mdx": (key, html)}, manifest={}, reused={}, build_id="1700000000000")
+
+            reader = PageCache(cache_dir, package="accelerate", version="main", language="en", write=True)
+            manifest = reader.load_manifest()
+            self.assertEqual(manifest["quicktour.mdx"]["build_id"], "1700000000000")
+            fetched = reader.fetch_pages({"quicktour.mdx": key}, manifest)
+            self.assertEqual(fetched["quicktour.mdx"].build_id, "1700000000000")
+
+            # a later build reusing the page keeps the build that rendered it
+            other = Path(build_dir) / "index.html"
+            other.write_text("<p>home</p>", encoding="utf-8")
+            other_key = page_cache_key("home", "kithash", "accelerate", "main", "en")
+            reader.store_pages({"index.mdx": (other_key, other)}, manifest, fetched, build_id="1800000000000")
+            manifest = reader.load_manifest()
+            self.assertEqual(manifest["quicktour.mdx"]["build_id"], "1700000000000")
+            self.assertEqual(manifest["index.mdx"]["build_id"], "1800000000000")
+
+    def test_write_page_builds(self):
+        with tempfile.TemporaryDirectory() as build_dir:
+            out = Path(build_dir)
+            (out / "_app" / "immutable").mkdir(parents=True)
+            (out / "_app" / "version.json").write_text('{"version":"1800000000000"}', encoding="utf-8")
+            (out / "_app" / "immutable" / "stray.html").write_text("", encoding="utf-8")
+            (out / "main_classes").mkdir()
+            for page in ("index", "quicktour", "changed", "main_classes/trainer", "legacy"):
+                (out / f"{page}.html").write_text("<p></p>", encoding="utf-8")
+            build_id = read_build_id(out)
+            self.assertEqual(build_id, "1800000000000")
+
+            reused = {
+                "quicktour.mdx": FetchedPage("quicktour.mdx", out / "quicktour.html", "main", "1700000000000"),
+                "main_classes/trainer.mdx": FetchedPage(
+                    "main_classes/trainer.mdx", out / "main_classes/trainer.html", "main", "1700000000000"
+                ),
+                # cached before build ids were recorded: unknown build
+                "legacy.mdx": FetchedPage("legacy.mdx", out / "legacy.html", "main"),
+            }
+            expected = {
+                "changed": "1800000000000",
+                "index": "1800000000000",
+                "legacy": None,
+                "main_classes/trainer": "1700000000000",
+                "quicktour": "1700000000000",
+            }
+            self.assertEqual(write_page_builds(out, build_id, reused), expected)
+            self.assertEqual(json.loads((out / "_app" / "page-builds.json").read_text(encoding="utf-8")), expected)
+
+    def test_read_build_id_missing(self):
+        with tempfile.TemporaryDirectory() as build_dir:
+            self.assertIsNone(read_build_id(build_dir))
