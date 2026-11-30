@@ -65,8 +65,10 @@ function addFullWidthClassToTables(code) {
 
 const WRAP_CODE_BLOCKS_FLAG = "<!-- WRAP CODE BLOCKS -->";
 const STRETCH_TABLES_FLAG = "<!-- STRETCH TABLES -->";
-let wrapCodeBlocks = false;
-let stretchTables = false;
+// Pages are preprocessed concurrently, so a page's flags can't live in module-level variables:
+// they would be overwritten by whichever page started preprocessing last. The code highlighter
+// only knows the filename of the page, so the pages that wrap their code blocks go by filename.
+const filesWrappingCodeBlocks = new Set();
 
 export const mdsvexPreprocess = {
 	markup: async ({ content, filename }) => {
@@ -76,11 +78,21 @@ export const mdsvexPreprocess = {
 			// 	content = addCourseImports(content);
 			// }
 			const isFragment = content.startsWith(DOCSTRING_FRAGMENT_MARKER);
-			wrapCodeBlocks = content.includes(WRAP_CODE_BLOCKS_FLAG);
-			stretchTables = content.includes(STRETCH_TABLES_FLAG);
+			const wrapCodeBlocks = content.includes(WRAP_CODE_BLOCKS_FLAG);
+			const stretchTables = content.includes(STRETCH_TABLES_FLAG);
 			content = markKatex(content, markedKatex);
 			content = escapeSvelteConditionals(content);
-			const processed = await _mdsvexPreprocess.markup({ content, filename });
+			if (wrapCodeBlocks) {
+				filesWrappingCodeBlocks.add(filename);
+			}
+			let processed;
+			try {
+				processed = await _mdsvexPreprocess.markup({ content, filename });
+			} finally {
+				if (wrapCodeBlocks) {
+					filesWrappingCodeBlocks.delete(filename);
+				}
+			}
 			processed.code = renderKatex(processed.code, markedKatex, isFragment);
 			processed.code = renderCode(processed.code, filename);
 			processed.code = wrapTableRowsInTbody(processed.code);
@@ -486,7 +498,8 @@ const _mdsvexPreprocess = mdsvex({
 	remarkPlugins: [strictReferenceLinks, treeVisitor],
 	extensions: ["svelte"],
 	highlight: {
-		highlighter: function (code, lang) {
+		highlighter: function (code, lang, meta, filename) {
+			const wrapCodeBlocks = filesWrappingCodeBlocks.has(filename);
 			const REGEX_CODE_INPUT = /^(>>>\s|\.\.\.\s)/m;
 			const _highlight = (code) =>
 				lang && hljs.getLanguage(lang)
