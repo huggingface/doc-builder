@@ -164,3 +164,34 @@ test("inline math keeps the whitespace before it", async () => {
 	assert.match(html, /the \{@html "<span class=\\"katex\\">/);
 	assert.match(html, /and\n\{@html "<span class=\\"katex\\">/);
 });
+
+/**
+ * Preprocesses two pages at the same time, like the SvelteKit build does
+ * @param {string} first
+ * @param {string} second
+ */
+async function renderPagesConcurrently(first, second) {
+	const page = (markdown, name) =>
+		mdsvexPreprocess.markup({
+			content: `HF_DOC_BODY_START\n\n${markdown}\n\nHF_DOC_BODY_END\n`,
+			filename: `docs/${name}/+page.svelte`,
+		});
+	const results = await Promise.all([page(first, "first"), page(second, "second")]);
+	return results.map(({ code }) => code);
+}
+
+test("page flags apply to their own page only, when pages are preprocessed concurrently", async () => {
+	const flagged = "<!-- STRETCH TABLES -->\n<!-- WRAP CODE BLOCKS -->";
+	const body = "| a | b |\n| - | - |\n| 1 | 2 |\n\n```py\nx = 1\n```";
+	for (const flaggedFirst of [true, false]) {
+		const [first, second] = await renderPagesConcurrently(
+			flaggedFirst ? `${flagged}\n\n${body}` : body,
+			flaggedFirst ? body : `${flagged}\n\n${body}`
+		);
+		const [flaggedPage, plainPage] = flaggedFirst ? [first, second] : [second, first];
+		assert.match(flaggedPage, /<table class="full-width">/);
+		assert.match(flaggedPage, /wrap=\{true\}/);
+		assert.doesNotMatch(plainPage, /full-width/);
+		assert.match(plainPage, /wrap=\{false\}/);
+	}
+});
