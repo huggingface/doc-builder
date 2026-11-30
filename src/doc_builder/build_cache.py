@@ -41,6 +41,15 @@ Design:
   storage bucket (`hf://buckets/...`, see https://huggingface.co/docs/hub/storage-buckets).
 - Cache failures are never fatal: any error degrades to building the affected pages.
 
+Client-side navigation: a reused page keeps loading the client app of the build that
+rendered it (`_app/immutable/entry/app.<hash>.js`), and that client carries its own
+compiled copy of every page it rendered, including pages that changed since. Following a
+link from a reused page to a recently rebuilt one would therefore show the old version.
+To prevent that, every build writes `_app/page-builds.json`, mapping each page to the
+build (SvelteKit `version.name`, from `_app/version.json`) that rendered its HTML; the
+kit layout (`kit/src/routes/+layout.svelte`) navigates client-side only when the target
+page comes from the same build as the current one, and loads it from the server otherwise.
+
 Security note: cache writes should only be enabled on trusted builds (e.g. main-branch
 builds). PR builds should be read-only so that a malicious PR cannot poison pages that
 a later trusted build would reuse.
@@ -58,6 +67,11 @@ from pathlib import Path
 from . import __version__
 
 VERSION_PLACEHOLDER = "__DOC_BUILDER_VERSION__"
+
+# Written by SvelteKit for every build: `{"version": "<kit.version.name>"}`
+BUILD_VERSION_FILE = "_app/version.json"
+# Written by doc-builder: `{route: build version}`, read by the client router (kit/src/routes/+layout.svelte)
+PAGE_BUILDS_FILE = "_app/page-builds.json"
 
 # node_modules etc. are not part of the staged kit (see commands/build.py) and local
 # build artifacts must not influence the cache key
@@ -121,11 +135,46 @@ def rewrite_cached_html(html, package, source_version, target_version, language)
     return re.sub(re.escape(source_base) + r"(?!_app/)", target_base.replace("\\", r"\\\\"), html)
 
 
+def read_build_id(build_output):
+    """
+    Returns the SvelteKit build version (`kit.version.name`) of a build output folder:
+    the value `$app/environment`'s `version` holds in that build's client app.
+    """
+    try:
+        return json.loads((Path(build_output) / BUILD_VERSION_FILE).read_text(encoding="utf-8"))["version"]
+    except Exception:
+        print(f"[page-cache] could not read {BUILD_VERSION_FILE}; client-side navigation will fall back to full loads")
+        return None
+
+
+def write_page_builds(build_output, build_id, reused):
+    """
+    Writes `_app/page-builds.json`: `{route: build version}` for every page of the build
+    output, where route is the page's html path without `.html` (= its SvelteKit route
+    id without the leading slash). Pages reused from the cache map to the build that
+    rendered them (`None` when unknown), the others to `build_id`.
+    """
+    build_output = Path(build_output)
+    reused_builds = {page.removesuffix(".mdx"): fetched.build_id for page, fetched in reused.items()}
+    page_builds = {}
+    for html_file in sorted(build_output.rglob("*.html")):
+        rel = html_file.relative_to(build_output).as_posix()
+        if rel.startswith("_app/"):
+            continue
+        route = rel.removesuffix(".html")
+        page_builds[route] = reused_builds[route] if route in reused_builds else build_id
+    dest = build_output / PAGE_BUILDS_FILE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(page_builds, indent=0, sort_keys=True), encoding="utf-8")
+    return page_builds
+
+
 @dataclass
 class FetchedPage:
     page: str  # rel mdx posix path, e.g. "quicktour.mdx"
     html_path: Path  # local path of the fetched (and possibly rewritten) html
     source_version: str
+    build_id: str | None = None  # SvelteKit build version that rendered the html (see `write_page_builds`)
 
 
 class PageCache:
@@ -220,7 +269,7 @@ class PageCache:
     # ----------------------------------------------------------------- public
     def load_manifest(self):
         """
-        Returns the manifest for this package/language: `{page: {key, blob, source_version}}`.
+        Returns the manifest for this package/language: `{page: {key, blob, source_version, build_id}}`.
         Empty on any failure (treated as a cold cache).
         """
         try:
@@ -261,20 +310,26 @@ class PageCache:
                     html = dest_paths[i].read_text(encoding="utf-8")
                     html = rewrite_cached_html(html, self.package, source_version, self.version, self.language)
                     dest_paths[i].write_text(html, encoding="utf-8")
-                fetched[page] = FetchedPage(page=page, html_path=dest_paths[i], source_version=source_version)
+                fetched[page] = FetchedPage(
+                    page=page,
+                    html_path=dest_paths[i],
+                    source_version=source_version,
+                    build_id=entry.get("build_id"),
+                )
             return fetched
         except Exception:
             print("[page-cache] fetching cached pages failed, building all pages")
             traceback.print_exc()
             return {}
 
-    def store_pages(self, built, manifest, reused):
+    def store_pages(self, built, manifest, reused, build_id=None):
         """
         Uploads freshly built pages and the updated manifest (only when `write=True`).
 
         - `built` is `{page: (key, html_path)}` for pages built in this run.
         - `manifest` is the previously loaded manifest.
         - `reused` is `{page: FetchedPage}` for cache hits merged into this build.
+        - `build_id` is the SvelteKit build version of this run (see `read_build_id`).
         """
         if not self.write:
             return
@@ -286,7 +341,12 @@ class PageCache:
             for page, (key, html_path) in built.items():
                 blob = key
                 uploads.append((html_path, self._blob_rel(blob)))
-                new_manifest[page] = {"key": key, "blob": blob, "source_version": self.version}
+                new_manifest[page] = {
+                    "key": key,
+                    "blob": blob,
+                    "source_version": self.version,
+                    "build_id": build_id,
+                }
             manifest_path = self._workdir / "manifest_out.json"
             manifest_path.write_text(json.dumps(new_manifest, indent=1, sort_keys=True), encoding="utf-8")
             uploads.append((manifest_path, self._manifest_rel))
