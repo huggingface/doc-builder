@@ -26,7 +26,7 @@ from doc_builder import translate_docs as translate_docs_module
 from doc_builder import translate_html as th
 from doc_builder.translate_docs import BLOCKS_VERSION, MAX_TRIES, RunStats, Store, translate_library, translate_page
 from doc_builder.translate_model import Translator
-from doc_builder.utils import markdown_pointer, split_markdown_pointer, write_llms_feeds
+from doc_builder.utils import markdown_pointer, split_markdown_pointer, write_llms_feeds, write_markdown_pages
 
 DATA = Path(__file__).parent / "data" / "translate"
 LIB = "hydrationlib"
@@ -164,8 +164,9 @@ class TranslateDocsTester(unittest.TestCase):
     def test_markdown_pointer_is_rewritten_not_translated(self):
         base = f"https://huggingface.co/docs/{LIB}/main"
         en = self.source_dir / LIB / "main" / "en"
-        for page in ("index.md", "guides/old.md"):
-            (en / page).write_text(markdown_pointer(base) + (DATA / "page.md").read_text(encoding="utf-8"))
+        # Write the English pages the way `doc-builder build` does, with `\n` line endings on every OS.
+        md = (DATA / "page.md").read_text(encoding="utf-8")
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], markdown_pointer(base))
         self.run_job()
         pointer, content = split_markdown_pointer(self.ja("main", "index.md").read_text(encoding="utf-8"))
         self.assertEqual(pointer, markdown_pointer(f"{base}/ja"))
