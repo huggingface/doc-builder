@@ -53,6 +53,7 @@ import yaml
 from . import translate_html as th
 from .translate_md import translate_md
 from .translate_model import BILL_TO, TranslationFailed, Translator
+from .utils import localize_markdown_pointer, split_markdown_pointer
 
 # Served by huggingface.co: English builds are read from it, translations are written to it.
 DOC_BUCKET = "hf://buckets/hf-doc-build/doc"
@@ -414,8 +415,15 @@ def translate_llms_feeds(source, target, src_dir, dst_dir, library, english):
     translated = target.read(f"{dst_dir}/{p}" for p in order)
     # a page whose Markdown isn't translated yet (e.g. a partial run) keeps its English text
     fallback = source.read(f"{src_dir}/{p}" for p in order if f"{dst_dir}/{p}" not in translated)
+    # Remove the agent header from each page, so llms.txt only has the page text.
     items = [
-        (p, (translated.get(f"{dst_dir}/{p}") or fallback.get(f"{src_dir}/{p}") or b"").decode("utf-8")) for p in order
+        (
+            p,
+            split_markdown_pointer(
+                (translated.get(f"{dst_dir}/{p}") or fallback.get(f"{src_dir}/{p}") or b"").decode("utf-8")
+            )[1],
+        )
+        for p in order
     ]
     with tempfile.TemporaryDirectory() as directory:
         written = write_llms_feeds(
@@ -553,9 +561,13 @@ def translate_version(source, target, state, translator, library, version, langu
             data = source.read([f"{src_dir}/{path}"]).get(f"{src_dir}/{path}")
             if data is None:
                 continue
+            # Don't send the agent header to the translator.
+            # Instead, build a new header with the links for this language.
+            pointer, content = split_markdown_pointer(data.decode("utf-8"))
             md, blocks, failed = translate_md(
-                data.decode("utf-8"), translator.translate_markup, library, version, language, workers
+                content, translator.translate_markup, library, version, language, workers
             )
+            md = localize_markdown_pointer(pointer, language) + md
             entry = {"source": english[path], "complete": failed == 0}
             if failed:
                 entry.update(english_blocks=failed, tries=tries(path))

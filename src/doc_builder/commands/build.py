@@ -25,13 +25,16 @@ from doc_builder import build_doc, update_versions_file
 from doc_builder.build_cache import PageCache, hash_kit_tree, page_cache_key, read_build_id, write_page_builds
 from doc_builder.mock_imports import get_registry_mock_deps, mock_deps
 from doc_builder.utils import (
+    docs_base_url,
     get_default_branch_name,
     get_doc_config,
     locate_kit_folder,
+    markdown_pointer,
     markdownify_file_route,
     read_doc_config,
     sveltify_file_route,
     write_llms_feeds,
+    write_markdown_pages,
     write_markdown_route_file,
 )
 
@@ -292,11 +295,12 @@ def build_command(args):
                     if built_html.is_file():
                         built[page] = (key, built_html)
                 page_cache.store_pages(built, manifest, reused, build_id=build_id)
-            # write markdown routes alongside the generated html output
-            for relative_path, content in markdown_exports:
-                markdown_dest = output_path / relative_path
-                markdown_dest.parent.mkdir(parents=True, exist_ok=True)
-                markdown_dest.write_text(content, encoding="utf-8", newline="\n")
+            # Write a Markdown version of each page next to its HTML page.
+            # Each one starts with a header that tells agents where to find the other pages.
+            pointer = markdown_pointer(
+                docs_base_url(args.library_name, version, args.language, not args.not_python_module)
+            )
+            write_markdown_pages(output_path, markdown_exports, pointer)
             write_llms_feeds(
                 output_path,
                 markdown_exports,

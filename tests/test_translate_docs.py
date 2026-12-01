@@ -26,7 +26,7 @@ from doc_builder import translate_docs as translate_docs_module
 from doc_builder import translate_html as th
 from doc_builder.translate_docs import BLOCKS_VERSION, MAX_TRIES, RunStats, Store, translate_library, translate_page
 from doc_builder.translate_model import Translator
-from doc_builder.utils import write_llms_feeds
+from doc_builder.utils import markdown_pointer, split_markdown_pointer, write_llms_feeds
 
 DATA = Path(__file__).parent / "data" / "translate"
 LIB = "hydrationlib"
@@ -160,6 +160,18 @@ class TranslateDocsTester(unittest.TestCase):
         self.assertEqual(sections, ["get-started.txt", "optional.txt"])
         section = self.ja("main", "llms-full/get-started.txt").read_text(encoding="utf-8")
         self.assertIn("訳Text of the second option.", section)
+
+    def test_markdown_pointer_is_rewritten_not_translated(self):
+        base = f"https://huggingface.co/docs/{LIB}/main"
+        en = self.source_dir / LIB / "main" / "en"
+        for page in ("index.md", "guides/old.md"):
+            (en / page).write_text(markdown_pointer(base) + (DATA / "page.md").read_text(encoding="utf-8"))
+        self.run_job()
+        pointer, content = split_markdown_pointer(self.ja("main", "index.md").read_text(encoding="utf-8"))
+        self.assertEqual(pointer, markdown_pointer(f"{base}/ja"))
+        self.assertTrue(content.startswith("# 訳Hydration check"))
+        # llms-full.txt has the page text, but not the header.
+        self.assertNotIn(pointer.strip(), self.ja("main", "llms-full.txt").read_text(encoding="utf-8"))
 
     def test_llms_sections_gone_from_the_sidebar_are_deleted(self):
         self.run_job()

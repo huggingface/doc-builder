@@ -226,6 +226,79 @@ def convert_mdx_to_markdown_text(content: str) -> str:
     return cleaned.lstrip().rstrip()
 
 
+def docs_base_url(package_name, version=None, language=None, is_python_module=True):
+    """
+    Return the huggingface.co URL where a build's pages live.
+
+    For example, `https://huggingface.co/docs/transformers/main` for English,
+    or `https://huggingface.co/docs/transformers/main/ja` for Japanese.
+    """
+    package_name = package_name.strip()
+    host = "https://huggingface.co/docs"
+    if package_name.endswith("course") or package_name == "cookbook":
+        host = "https://huggingface.co/learn"
+    parts = [host, quote(package_name, safe="")]
+    if is_python_module and version is not None:
+        parts.append(quote(version, safe=""))
+    if language and language.lower() != "en":
+        parts.append(quote(language, safe=""))
+    return "/".join(parts)
+
+
+# Each Markdown page starts with a one-line header for agents. It tells an agent that only has
+# this page where to find the rest of the docs. The header isn't part of the page itself, so it is
+# left out of llms.txt and never sent to the translator (see `split_markdown_pointer`).
+HF_MCP_URL = "https://huggingface.co/mcp"
+_MARKDOWN_POINTER_RE = re.compile(r"\A> [^\n]*?(\S+)/llms\.txt\b[^\n]*\n\n")
+
+
+def markdown_pointer(base_url):
+    """
+    Return the agent header for the Markdown pages served under `base_url`.
+
+    Agents read this line before every page, so keep it short. It must start with `> `, keep the
+    llms.txt link on the first line, and end with a blank line: `_MARKDOWN_POINTER_RE` looks for these.
+    """
+    return (
+        f"> Agents: page URLs you remember may be outdated. Fetch {base_url}/llms.txt to find the right page first,"
+        f" and add `.md` to a page's path (before any `#`) to get Markdown instead of HTML."
+        f" To search these docs, use the Hugging Face MCP server: {HF_MCP_URL}\n\n"
+    )
+
+
+def split_markdown_pointer(markdown):
+    """
+    Split a Markdown page into `(header, rest of the page)`.
+
+    If the page has no agent header, return `("", page)`.
+    """
+    match = _MARKDOWN_POINTER_RE.match(markdown)
+    return (match.group(0), markdown[match.end() :]) if match else ("", markdown)
+
+
+def localize_markdown_pointer(pointer, language):
+    """
+    Turn the agent header of an English page into the header for its translation.
+
+    The translated pages live under `<base>/<language>`, so the header's links point there.
+    """
+    match = _MARKDOWN_POINTER_RE.match(pointer)
+    return markdown_pointer(f"{match.group(1)}/{language}") if match else pointer
+
+
+def write_markdown_pages(output_dir, markdown_items, pointer):
+    """
+    Write each `(relative path, Markdown)` page to `output_dir`, with `pointer` at the top.
+
+    `markdown_items` is not changed. It is also used to build llms.txt, and there the header
+    would be repeated once for every page.
+    """
+    for relative_path, content in markdown_items:
+        destination = Path(output_dir) / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(pointer + content, encoding="utf-8", newline="\n")
+
+
 def write_markdown_route_file(source_file, destination_file):
     """
     Convert a generated `.mdx` file into the Markdown format expected by SvelteKit routes.
@@ -453,24 +526,10 @@ def write_llms_feeds(
     if len(parts) >= 3 and package_name is None:
         package_name = parts[-3]
 
-    base_host = "https://huggingface.co/docs"
     normalized_package = (package_name or "").strip()
-    if normalized_package.endswith("course") or normalized_package == "cookbook":
-        base_host = "https://huggingface.co/learn"
-
-    def should_include_language(lang: str | None) -> bool:
-        return bool(lang and lang.lower() != "en")
-
-    def should_include_version(is_module: bool, ver: str | None) -> bool:
-        return is_module and ver is not None
 
     if base_url is None and package_name:
-        url_parts = [base_host, quote(package_name, safe="")]
-        if should_include_version(is_python_module, version):
-            url_parts.append(quote(version, safe=""))
-        if should_include_language(language):
-            url_parts.append(quote(language, safe=""))
-        base_url = "/".join(url_parts)
+        base_url = docs_base_url(package_name, version, language, is_python_module)
     elif base_url is not None and base_url.startswith("https://") and package_name:
         normalized_base = base_url.rstrip("/")
         # Ensure host respects learn/docs rules when caller passes a minimal base_url

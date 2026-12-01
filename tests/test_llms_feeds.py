@@ -19,7 +19,16 @@ from pathlib import Path
 import yaml
 
 from doc_builder.translate_docs import llms_pages
-from doc_builder.utils import markdown_page_description, markdown_page_title, write_llms_feeds
+from doc_builder.utils import (
+    docs_base_url,
+    localize_markdown_pointer,
+    markdown_page_description,
+    markdown_page_title,
+    markdown_pointer,
+    split_markdown_pointer,
+    write_llms_feeds,
+    write_markdown_pages,
+)
 
 BASE = "https://huggingface.co/docs/lerobot/main"
 
@@ -163,6 +172,45 @@ class PageTitleAndDescriptionTester(unittest.TestCase):
         self.assertEqual(markdown_page_description("# T\n\nhttps://example.com\n"), "")
         long = markdown_page_description("# T\n\n" + "word " * 100)
         self.assertTrue(long.endswith("…") and len(long) <= 201)
+
+
+class MarkdownPointerTester(unittest.TestCase):
+    def test_base_url(self):
+        self.assertEqual(docs_base_url("transformers", "main", "en"), "https://huggingface.co/docs/transformers/main")
+        self.assertEqual(
+            docs_base_url("transformers", "v4.0.0", "ja"), "https://huggingface.co/docs/transformers/v4.0.0/ja"
+        )
+        # Docs that aren't a Python library have no version in the URL. Courses live under /learn.
+        self.assertEqual(docs_base_url("hub", "main", "en", is_python_module=False), "https://huggingface.co/docs/hub")
+        self.assertEqual(
+            docs_base_url("llm-course", "main", "fr", False), "https://huggingface.co/learn/llm-course/fr"
+        )
+
+    def test_pointer_links_to_llms_txt(self):
+        self.assertIn(f"{BASE}/llms.txt", markdown_pointer(BASE))
+
+    def test_split(self):
+        page = "# Title\n\nBody.\n"
+        self.assertEqual(split_markdown_pointer(markdown_pointer(BASE) + page), (markdown_pointer(BASE), page))
+        # A page with no header, or one that starts with its own quote, is returned unchanged.
+        self.assertEqual(split_markdown_pointer(page), ("", page))
+        quote = "> A quote.\n\n" + page
+        self.assertEqual(split_markdown_pointer(quote), ("", quote))
+
+    def test_pages_start_with_the_pointer_but_feeds_dont(self):
+        items = [("index.md", "# LeRobot\n\nRobots for everyone."), ("guides/act.md", "# ACT\n\nAction chunking.")]
+        with tempfile.TemporaryDirectory() as directory:
+            write_markdown_pages(directory, items, markdown_pointer(BASE))
+            write_llms_feeds(Path(directory), items, base_url=BASE)
+            page = (Path(directory) / "guides" / "act.md").read_text(encoding="utf-8")
+            self.assertEqual(split_markdown_pointer(page), (markdown_pointer(BASE), "# ACT\n\nAction chunking."))
+            full = (Path(directory) / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertNotIn("Agents:", full)
+        self.assertIn("Action chunking.", full)
+
+    def test_localize(self):
+        self.assertEqual(localize_markdown_pointer(markdown_pointer(BASE), "ja"), markdown_pointer(f"{BASE}/ja"))
+        self.assertEqual(localize_markdown_pointer("", "ja"), "")
 
 
 if __name__ == "__main__":
