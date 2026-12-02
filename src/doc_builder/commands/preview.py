@@ -33,7 +33,6 @@ from doc_builder.utils import (
     read_doc_config,
     sveltify_file_route,
     write_llms_feeds,
-    write_markdown_pages,
     write_markdown_route_file,
 )
 
@@ -106,11 +105,8 @@ if is_watchdog_available():
                     src = Path(tmp_out_dir) / Path(src_path).name
                     svelte_dest = sveltify_file_route(self.kit_routes_folder / relative_path)
                     markdown_dest = markdownify_file_route(self.kit_routes_folder / relative_path)
-                    content = write_markdown_route_file(src, markdown_dest)
-                    # Add the same agent header that `doc-builder build` adds.
-                    Path(markdown_dest).write_text(
-                        markdown_pointer_for(self.args) + content, encoding="utf-8", newline="\n"
-                    )
+                    # with the same agent header that `doc-builder build` adds
+                    write_markdown_route_file(src, markdown_dest, markdown_pointer_for(self.args))
                     Path(svelte_dest).parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(src, svelte_dest)
             except Exception as e:
@@ -197,9 +193,10 @@ def preview_command(args):
             else:
                 p.unlink()
 
-        kit_dir, kit_routes_folder, markdown_exports = stage_kit_routes(kit_folder, tmp_dir, output_path)
-        # Add the agent header to each Markdown page, the same way `doc-builder build` does.
-        write_markdown_pages(kit_routes_folder, markdown_exports, markdown_pointer_for(args))
+        # Each Markdown page starts with the agent header, the same way `doc-builder build` writes them.
+        kit_dir, kit_routes_folder, markdown_exports = stage_kit_routes(
+            kit_folder, tmp_dir, output_path, markdown_pointer_for(args)
+        )
 
         write_llms_feeds(
             kit_routes_folder,

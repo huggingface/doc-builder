@@ -174,6 +174,34 @@ class TranslateDocsTester(unittest.TestCase):
         # llms-full.txt has the page text, but not the header.
         self.assertNotIn(pointer.strip(), self.ja("main", "llms-full.txt").read_text(encoding="utf-8"))
 
+    def test_header_only_change_keeps_the_translation(self):
+        # Pages translated before the English Markdown had the agent header get the header without being
+        # translated again, even pages given up after MAX_TRIES (their failed blocks aren't cached).
+        en = self.source_dir / LIB / "main" / "en"
+        md = (DATA / "page.md").read_text(encoding="utf-8")
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], "")
+        for _ in range(MAX_TRIES):
+            self.run_job(FakeModel(fail_on="second option"))
+        before = self.ja("main", "index.md").read_text(encoding="utf-8")
+        self.assertIn("Text of the second option.", before)  # kept in English
+        tries = self.tracker()["versions"]["main"]["files"]["index.md"]["tries"]
+
+        base = f"https://huggingface.co/docs/{LIB}/main"
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], markdown_pointer(base))
+        self.assertEqual(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        self.assertEqual(
+            split_markdown_pointer(self.ja("main", "index.md").read_text(encoding="utf-8")),
+            (markdown_pointer(f"{base}/ja"), before),
+        )
+        self.assertEqual(self.tracker()["versions"]["main"]["files"]["index.md"]["tries"], tries)
+        # A new header wording isn't a new translation either.
+        write_markdown_pages(en, [("index.md", md)], markdown_pointer(base).replace("Agents:", "Agents: hi."))
+        self.assertEqual(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        # but a change of the page's text is
+        write_markdown_pages(en, [("index.md", md + "\nA new paragraph.\n")], markdown_pointer(base))
+        self.assertGreater(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        self.assertIn("訳A new paragraph.", self.ja("main", "index.md").read_text(encoding="utf-8"))
+
     def test_llms_sections_gone_from_the_sidebar_are_deleted(self):
         self.run_job()
         self.assertTrue(self.ja("main", "llms-full/optional.txt").exists())

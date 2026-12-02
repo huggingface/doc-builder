@@ -35,6 +35,7 @@ from tqdm import tqdm
 
 from .api_docs import extract_api_docstrings
 from .build_embeddings import Chunk, clean_heading, heading_anchor, split_markdown_by_headings
+from .utils import split_markdown_pointer
 
 HF_DATASET_REPO = "hf-doc-build/doc-build"
 HF_DATASET_API_URL = f"https://huggingface.co/api/datasets/{HF_DATASET_REPO}/tree/main"
@@ -290,6 +291,9 @@ def process_markdown_file(
     try:
         with open(file_path, encoding="utf-8") as f:
             content = f.read()
+        # The agent header at the top of each page isn't page content: without this, it would be
+        # indexed once per page, and be the only record kept for a compact API page.
+        content = split_markdown_pointer(content)[1]
         # Notebooks inline their images, which would be indexed as megabytes of base64
         content = _re_data_uri.sub("", content)
 

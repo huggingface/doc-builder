@@ -109,17 +109,18 @@ def docs_node_env(library_name, version, language):
     return env
 
 
-def stage_kit_routes(kit_folder, tmp_dir, output_path):
+def stage_kit_routes(kit_folder, tmp_dir, output_path, pointer=""):
     """
     Stages the SvelteKit app in `tmp_dir` with the generated doc files as routes:
 
     1. copies the kit folder (without dependencies/build artifacts),
     2. copies the generated files from `output_path` into `src/routes`,
     3. renames `.mdx` files to the SvelteKit routing convention (`foo.mdx` ->
-       `foo/+page.svelte`) and writes the markdown (`foo.md`) route files.
+       `foo/+page.svelte`) and writes the markdown (`foo.md`) route files, each starting
+       with `pointer` (the agent header, see `markdown_pointer`).
 
     Returns `(kit_dir, routes_dir, markdown_exports)` where `markdown_exports` is a
-    list of `(relative_posix_path, markdown_content)` tuples.
+    list of `(relative_posix_path, markdown_content)` tuples, without the header.
     """
     kit_dir = Path(tmp_dir) / "kit"
     routes_dir = kit_dir / "src" / "routes"
@@ -143,7 +144,7 @@ def stage_kit_routes(kit_folder, tmp_dir, output_path):
     for mdx_file_path in routes_dir.rglob("*.mdx"):
         new_page_svelte = sveltify_file_route(mdx_file_path)
         new_markdown = markdownify_file_route(mdx_file_path)
-        content = write_markdown_route_file(mdx_file_path, new_markdown)
+        content = write_markdown_route_file(mdx_file_path, new_markdown, pointer)
         markdown_exports.append((Path(new_markdown).relative_to(routes_dir).as_posix(), content))
         Path(new_page_svelte).parent.mkdir(parents=True, exist_ok=True)
         shutil.move(mdx_file_path, new_page_svelte)
@@ -297,9 +298,12 @@ def build_command(args):
                 page_cache.store_pages(built, manifest, reused, build_id=build_id)
             # Write a Markdown version of each page next to its HTML page.
             # Each one starts with a header that tells agents where to find the other pages.
-            pointer = markdown_pointer(
-                docs_base_url(args.library_name, version, args.language, not args.not_python_module)
-            )
+            # PR previews get none: they're served from another host than the URLs in the header.
+            pointer = ""
+            if "pr_" not in version:
+                pointer = markdown_pointer(
+                    docs_base_url(args.library_name, version, args.language, not args.not_python_module)
+                )
             write_markdown_pages(output_path, markdown_exports, pointer)
             write_llms_feeds(
                 output_path,

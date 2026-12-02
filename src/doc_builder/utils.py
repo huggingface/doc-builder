@@ -249,15 +249,18 @@ def docs_base_url(package_name, version=None, language=None, is_python_module=Tr
 # this page where to find the rest of the docs. The header isn't part of the page itself, so it is
 # left out of llms.txt and never sent to the translator (see `split_markdown_pointer`).
 HF_MCP_URL = "https://huggingface.co/mcp"
-_MARKDOWN_POINTER_RE = re.compile(r"\A> [^\n]*?(\S+)/llms\.txt\b[^\n]*\n\n")
+# Anchored on the header's own words, so that a page's own opening quote is never taken for it,
+# and a long first line can't make the search backtrack (the same regex is in CopyLLMTxtMenu.svelte).
+_MARKDOWN_POINTER_RE = re.compile(r"\A> Agents: [^\n]*? Fetch (\S+)/llms\.txt\b[^\n]*\n\n")
 
 
 def markdown_pointer(base_url):
     """
     Return the agent header for the Markdown pages served under `base_url`.
 
-    Agents read this line before every page, so keep it short. It must start with `> `, keep the
-    llms.txt link on the first line, and end with a blank line: `_MARKDOWN_POINTER_RE` looks for these.
+    Agents read this line before every page, so keep it short. It must start with `> Agents: `, keep
+    `Fetch <base_url>/llms.txt` on the first line, and end with a blank line: `_MARKDOWN_POINTER_RE`
+    (and its copy in kit/src/lib/CopyLLMTxtMenu.svelte) looks for these.
     """
     return (
         f"> Agents: page URLs you remember may be outdated. Fetch {base_url}/llms.txt to find the right page first,"
@@ -299,12 +302,13 @@ def write_markdown_pages(output_dir, markdown_items, pointer):
         destination.write_text(pointer + content, encoding="utf-8", newline="\n")
 
 
-def write_markdown_route_file(source_file, destination_file):
+def write_markdown_route_file(source_file, destination_file, pointer=""):
     """
     Convert a generated `.mdx` file into the Markdown format expected by SvelteKit routes.
 
     The transformation removes a leading `<script>...</script>` block and ensures the
-    resulting file starts directly with Markdown content.
+    resulting file starts directly with Markdown content. The file starts with `pointer` (the
+    agent header, see `markdown_pointer`); the returned Markdown doesn't.
     """
 
     with open(source_file, encoding="utf-8") as f:
@@ -317,7 +321,7 @@ def write_markdown_route_file(source_file, destination_file):
     destination_path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(destination_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(content)
+        f.write(pointer + content)
 
     return content
 

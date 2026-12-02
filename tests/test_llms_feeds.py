@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from doc_builder.utils import (
     split_markdown_pointer,
     write_llms_feeds,
     write_markdown_pages,
+    write_markdown_route_file,
 )
 
 BASE = "https://huggingface.co/docs/lerobot/main"
@@ -196,6 +199,28 @@ class MarkdownPointerTester(unittest.TestCase):
         self.assertEqual(split_markdown_pointer(page), ("", page))
         quote = "> A quote.\n\n" + page
         self.assertEqual(split_markdown_pointer(quote), ("", quote))
+        # Even when the quote links to an llms.txt: only doc-builder's own header is removed.
+        quote = "> Fetch https://example.com/llms.txt for the index.\n\n" + page
+        self.assertEqual(split_markdown_pointer(quote), ("", quote))
+        self.assertEqual(localize_markdown_pointer(split_markdown_pointer(quote)[0], "ja"), "")
+
+    def test_split_long_first_line(self):
+        # A long quote on the first line (an inline image) is not searched for the header over and over.
+        page = "> ![](data:image/png;base64," + "A" * 200_000 + ")\n\nBody"
+        start = time.perf_counter()
+        self.assertEqual(split_markdown_pointer(page), ("", page))
+        self.assertLess(time.perf_counter() - start, 0.5)
+
+    def test_copy_menu_removes_the_header(self):
+        # The "Copy page" menu removes the header with its own copy of `_MARKDOWN_POINTER_RE`.
+        svelte = Path(__file__).parents[1] / "kit" / "src" / "lib" / "CopyLLMTxtMenu.svelte"
+        source = re.search(r"const MARKDOWN_POINTER_RE = /(.+)/;", svelte.read_text(encoding="utf-8")).group(1)
+        js_regex = re.compile(source.replace("\\/", "/"))  # `^` without the `m` flag: the start of the text
+        page = "# Title\n\nBody.\n"
+        self.assertEqual(js_regex.sub("", markdown_pointer(BASE) + page, count=1), page)
+        self.assertEqual(js_regex.sub("", markdown_pointer(f"{BASE}/ja") + page, count=1), page)
+        quote = "> Fetch https://example.com/llms.txt for the index.\n\n" + page
+        self.assertEqual(js_regex.sub("", quote, count=1), quote)
 
     def test_pages_start_with_the_pointer_but_feeds_dont(self):
         items = [("index.md", "# LeRobot\n\nRobots for everyone."), ("guides/act.md", "# ACT\n\nAction chunking.")]
@@ -207,6 +232,16 @@ class MarkdownPointerTester(unittest.TestCase):
             full = (Path(directory) / "llms-full.txt").read_text(encoding="utf-8")
         self.assertNotIn("Agents:", full)
         self.assertIn("Action chunking.", full)
+
+    def test_route_file_starts_with_the_pointer(self):
+        # `doc-builder preview` writes each Markdown route file once, header included
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "act.mdx"
+            source.write_text("<script>let x;</script>\n# ACT\n\nAction chunking.", encoding="utf-8")
+            destination = Path(directory) / "routes" / "act.md"
+            content = write_markdown_route_file(source, destination, markdown_pointer(BASE))
+            self.assertEqual(content.strip(), "# ACT\n\nAction chunking.")
+            self.assertEqual(destination.read_text(encoding="utf-8"), markdown_pointer(BASE) + content)
 
     def test_localize(self):
         self.assertEqual(localize_markdown_pointer(markdown_pointer(BASE), "ja"), markdown_pointer(f"{BASE}/ja"))

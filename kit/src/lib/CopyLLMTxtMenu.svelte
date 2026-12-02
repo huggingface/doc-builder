@@ -38,8 +38,9 @@
 	const SOURCE_URL = resolveSourceUrl() ?? "";
 	const SOURCE_URL_MD = SOURCE_URL.endsWith(".md") ? SOURCE_URL : SOURCE_URL + ".md";
 	// Matches the agent header at the top of a Markdown page.
-	// Keep it the same as `_MARKDOWN_POINTER_RE` in src/doc_builder/utils.py.
-	const MARKDOWN_POINTER_RE = /^> [^\n]*?\S+\/llms\.txt\b[^\n]*\n\n/;
+	// Keep it the same as `_MARKDOWN_POINTER_RE` in src/doc_builder/utils.py
+	// (tests/test_llms_feeds.py checks that it still matches the header).
+	const MARKDOWN_POINTER_RE = /^> Agents: [^\n]*? Fetch \S+\/llms\.txt\b[^\n]*\n\n/;
 	let encodedPrompt: string | null = null;
 
 	let open = $state(false);
