@@ -26,7 +26,7 @@ from doc_builder import translate_docs as translate_docs_module
 from doc_builder import translate_html as th
 from doc_builder.translate_docs import BLOCKS_VERSION, MAX_TRIES, RunStats, Store, translate_library, translate_page
 from doc_builder.translate_model import Translator
-from doc_builder.utils import write_llms_feeds
+from doc_builder.utils import markdown_pointer, split_markdown_pointer, write_llms_feeds, write_markdown_pages
 
 DATA = Path(__file__).parent / "data" / "translate"
 LIB = "hydrationlib"
@@ -160,6 +160,47 @@ class TranslateDocsTester(unittest.TestCase):
         self.assertEqual(sections, ["get-started.txt", "optional.txt"])
         section = self.ja("main", "llms-full/get-started.txt").read_text(encoding="utf-8")
         self.assertIn("訳Text of the second option.", section)
+
+    def test_markdown_pointer_is_rewritten_not_translated(self):
+        base = f"https://huggingface.co/docs/{LIB}/main"
+        en = self.source_dir / LIB / "main" / "en"
+        # Write the English pages the way `doc-builder build` does, with `\n` line endings on every OS.
+        md = (DATA / "page.md").read_text(encoding="utf-8")
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], markdown_pointer(base))
+        self.run_job()
+        pointer, content = split_markdown_pointer(self.ja("main", "index.md").read_text(encoding="utf-8"))
+        self.assertEqual(pointer, markdown_pointer(f"{base}/ja"))
+        self.assertTrue(content.startswith("# 訳Hydration check"))
+        # llms-full.txt has the page text, but not the header.
+        self.assertNotIn(pointer.strip(), self.ja("main", "llms-full.txt").read_text(encoding="utf-8"))
+
+    def test_header_only_change_keeps_the_translation(self):
+        # Pages translated before the English Markdown had the agent header get the header without being
+        # translated again, even pages given up after MAX_TRIES (their failed blocks aren't cached).
+        en = self.source_dir / LIB / "main" / "en"
+        md = (DATA / "page.md").read_text(encoding="utf-8")
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], "")
+        for _ in range(MAX_TRIES):
+            self.run_job(FakeModel(fail_on="second option"))
+        before = self.ja("main", "index.md").read_text(encoding="utf-8")
+        self.assertIn("Text of the second option.", before)  # kept in English
+        tries = self.tracker()["versions"]["main"]["files"]["index.md"]["tries"]
+
+        base = f"https://huggingface.co/docs/{LIB}/main"
+        write_markdown_pages(en, [("index.md", md), ("guides/old.md", md)], markdown_pointer(base))
+        self.assertEqual(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        self.assertEqual(
+            split_markdown_pointer(self.ja("main", "index.md").read_text(encoding="utf-8")),
+            (markdown_pointer(f"{base}/ja"), before),
+        )
+        self.assertEqual(self.tracker()["versions"]["main"]["files"]["index.md"]["tries"], tries)
+        # A new header wording isn't a new translation either.
+        write_markdown_pages(en, [("index.md", md)], markdown_pointer(base).replace("Agents:", "Agents: hi."))
+        self.assertEqual(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        # but a change of the page's text is
+        write_markdown_pages(en, [("index.md", md + "\nA new paragraph.\n")], markdown_pointer(base))
+        self.assertGreater(self.run_job(FakeModel(fail_on="second option")).calls, 0)
+        self.assertIn("訳A new paragraph.", self.ja("main", "index.md").read_text(encoding="utf-8"))
 
     def test_llms_sections_gone_from_the_sidebar_are_deleted(self):
         self.run_job()

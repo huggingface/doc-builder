@@ -12,14 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 import yaml
 
 from doc_builder.translate_docs import llms_pages
-from doc_builder.utils import markdown_page_description, markdown_page_title, write_llms_feeds
+from doc_builder.utils import (
+    docs_base_url,
+    localize_markdown_pointer,
+    markdown_page_description,
+    markdown_page_title,
+    markdown_pointer,
+    split_markdown_pointer,
+    write_llms_feeds,
+    write_markdown_pages,
+    write_markdown_route_file,
+)
 
 BASE = "https://huggingface.co/docs/lerobot/main"
 
@@ -163,6 +175,77 @@ class PageTitleAndDescriptionTester(unittest.TestCase):
         self.assertEqual(markdown_page_description("# T\n\nhttps://example.com\n"), "")
         long = markdown_page_description("# T\n\n" + "word " * 100)
         self.assertTrue(long.endswith("…") and len(long) <= 201)
+
+
+class MarkdownPointerTester(unittest.TestCase):
+    def test_base_url(self):
+        self.assertEqual(docs_base_url("transformers", "main", "en"), "https://huggingface.co/docs/transformers/main")
+        self.assertEqual(
+            docs_base_url("transformers", "v4.0.0", "ja"), "https://huggingface.co/docs/transformers/v4.0.0/ja"
+        )
+        # Docs that aren't a Python library have no version in the URL. Courses live under /learn.
+        self.assertEqual(docs_base_url("hub", "main", "en", is_python_module=False), "https://huggingface.co/docs/hub")
+        self.assertEqual(
+            docs_base_url("llm-course", "main", "fr", False), "https://huggingface.co/learn/llm-course/fr"
+        )
+
+    def test_pointer_links_to_llms_txt(self):
+        self.assertIn(f"{BASE}/llms.txt", markdown_pointer(BASE))
+
+    def test_split(self):
+        page = "# Title\n\nBody.\n"
+        self.assertEqual(split_markdown_pointer(markdown_pointer(BASE) + page), (markdown_pointer(BASE), page))
+        # A page with no header, or one that starts with its own quote, is returned unchanged.
+        self.assertEqual(split_markdown_pointer(page), ("", page))
+        quote = "> A quote.\n\n" + page
+        self.assertEqual(split_markdown_pointer(quote), ("", quote))
+        # Even when the quote links to an llms.txt: only doc-builder's own header is removed.
+        quote = "> Fetch https://example.com/llms.txt for the index.\n\n" + page
+        self.assertEqual(split_markdown_pointer(quote), ("", quote))
+        self.assertEqual(localize_markdown_pointer(split_markdown_pointer(quote)[0], "ja"), "")
+
+    def test_split_long_first_line(self):
+        # A long quote on the first line (an inline image) is not searched for the header over and over.
+        page = "> ![](data:image/png;base64," + "A" * 200_000 + ")\n\nBody"
+        start = time.perf_counter()
+        self.assertEqual(split_markdown_pointer(page), ("", page))
+        self.assertLess(time.perf_counter() - start, 0.5)
+
+    def test_copy_menu_removes_the_header(self):
+        # The "Copy page" menu removes the header with its own copy of `_MARKDOWN_POINTER_RE`.
+        svelte = Path(__file__).parents[1] / "kit" / "src" / "lib" / "CopyLLMTxtMenu.svelte"
+        source = re.search(r"const MARKDOWN_POINTER_RE = /(.+)/;", svelte.read_text(encoding="utf-8")).group(1)
+        js_regex = re.compile(source.replace("\\/", "/"))  # `^` without the `m` flag: the start of the text
+        page = "# Title\n\nBody.\n"
+        self.assertEqual(js_regex.sub("", markdown_pointer(BASE) + page, count=1), page)
+        self.assertEqual(js_regex.sub("", markdown_pointer(f"{BASE}/ja") + page, count=1), page)
+        quote = "> Fetch https://example.com/llms.txt for the index.\n\n" + page
+        self.assertEqual(js_regex.sub("", quote, count=1), quote)
+
+    def test_pages_start_with_the_pointer_but_feeds_dont(self):
+        items = [("index.md", "# LeRobot\n\nRobots for everyone."), ("guides/act.md", "# ACT\n\nAction chunking.")]
+        with tempfile.TemporaryDirectory() as directory:
+            write_markdown_pages(directory, items, markdown_pointer(BASE))
+            write_llms_feeds(Path(directory), items, base_url=BASE)
+            page = (Path(directory) / "guides" / "act.md").read_text(encoding="utf-8")
+            self.assertEqual(split_markdown_pointer(page), (markdown_pointer(BASE), "# ACT\n\nAction chunking."))
+            full = (Path(directory) / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertNotIn("Agents:", full)
+        self.assertIn("Action chunking.", full)
+
+    def test_route_file_starts_with_the_pointer(self):
+        # `doc-builder preview` writes each Markdown route file once, header included
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "act.mdx"
+            source.write_text("<script>let x;</script>\n# ACT\n\nAction chunking.", encoding="utf-8")
+            destination = Path(directory) / "routes" / "act.md"
+            content = write_markdown_route_file(source, destination, markdown_pointer(BASE))
+            self.assertEqual(content.strip(), "# ACT\n\nAction chunking.")
+            self.assertEqual(destination.read_text(encoding="utf-8"), markdown_pointer(BASE) + content)
+
+    def test_localize(self):
+        self.assertEqual(localize_markdown_pointer(markdown_pointer(BASE), "ja"), markdown_pointer(f"{BASE}/ja"))
+        self.assertEqual(localize_markdown_pointer("", "ja"), "")
 
 
 if __name__ == "__main__":

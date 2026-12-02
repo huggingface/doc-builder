@@ -37,6 +37,10 @@
 
 	const SOURCE_URL = resolveSourceUrl() ?? "";
 	const SOURCE_URL_MD = SOURCE_URL.endsWith(".md") ? SOURCE_URL : SOURCE_URL + ".md";
+	// Matches the agent header at the top of a Markdown page.
+	// Keep it the same as `_MARKDOWN_POINTER_RE` in src/doc_builder/utils.py
+	// (tests/test_llms_feeds.py checks that it still matches the header).
+	const MARKDOWN_POINTER_RE = /^> Agents: [^\n]*? Fetch \S+\/llms\.txt\b[^\n]*\n\n/;
 	let encodedPrompt: string | null = null;
 
 	let open = $state(false);
@@ -115,8 +119,10 @@
 					return response.text();
 				})
 				.then((text) => {
-					sourceMarkdown = text;
-					return text;
+					// Remove the header for agents so people only copy the page itself.
+					// doc-builder adds this header (see `markdown_pointer` in src/doc_builder/utils.py).
+					sourceMarkdown = text.replace(MARKDOWN_POINTER_RE, "");
+					return sourceMarkdown;
 				})
 				.catch((error) => {
 					console.error("Unable to fetch remote markdown", error);

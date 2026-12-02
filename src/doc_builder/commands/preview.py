@@ -25,8 +25,10 @@ from doc_builder.commands.build import check_node_is_available, docs_node_env, r
 from doc_builder.commands.convert_doc_file import find_root_git
 from doc_builder.mock_imports import get_registry_mock_deps, mock_deps
 from doc_builder.utils import (
+    docs_base_url,
     is_watchdog_available,
     locate_kit_folder,
+    markdown_pointer,
     markdownify_file_route,
     read_doc_config,
     sveltify_file_route,
@@ -103,11 +105,17 @@ if is_watchdog_available():
                     src = Path(tmp_out_dir) / Path(src_path).name
                     svelte_dest = sveltify_file_route(self.kit_routes_folder / relative_path)
                     markdown_dest = markdownify_file_route(self.kit_routes_folder / relative_path)
-                    write_markdown_route_file(src, markdown_dest)
+                    # with the same agent header that `doc-builder build` adds
+                    write_markdown_route_file(src, markdown_dest, markdown_pointer_for(self.args))
                     Path(svelte_dest).parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(src, svelte_dest)
             except Exception as e:
                 print(f"Error building: {src_path}\n{e}")
+
+
+def markdown_pointer_for(args):
+    """Return the agent header that `doc-builder build` would add for these arguments."""
+    return markdown_pointer(docs_base_url(args.library_name, args.version, args.language, not args.not_python_module))
 
 
 def start_watcher(path, event_handler):
@@ -185,7 +193,10 @@ def preview_command(args):
             else:
                 p.unlink()
 
-        kit_dir, kit_routes_folder, markdown_exports = stage_kit_routes(kit_folder, tmp_dir, output_path)
+        # Each Markdown page starts with the agent header, the same way `doc-builder build` writes them.
+        kit_dir, kit_routes_folder, markdown_exports = stage_kit_routes(
+            kit_folder, tmp_dir, output_path, markdown_pointer_for(args)
+        )
 
         write_llms_feeds(
             kit_routes_folder,

@@ -41,6 +41,7 @@ from doc_builder.process_hf_docs import (
     process_markdown_file,
     should_embed_chunk,
 )
+from doc_builder.utils import markdown_pointer
 
 
 def make_chunk(package_name: str, page: str, text: str = "Searchable text") -> Chunk:
@@ -93,6 +94,19 @@ def test_course_uses_public_product_name_and_learn_url(tmp_path):
         chunk.source_page_url.startswith("https://huggingface.co/learn/llm-course/en/chapter1/lesson")
         for chunk in chunks
     )
+
+
+def test_agent_header_is_not_indexed(tmp_path):
+    # Built Markdown pages start with a header for agents (see `markdown_pointer`)
+    base = "https://huggingface.co/docs/transformers/main"
+    page = tmp_path / "model_doc" / "bert.md"
+    page.parent.mkdir()
+    page.write_text(markdown_pointer(base) + "# BERT\n\nBERT is a bidirectional transformer.", encoding="utf-8")
+
+    chunks = process_markdown_file(page, "transformers", tmp_path)
+
+    assert [chunk.headings for chunk in chunks] == [["# BERT"]]
+    assert not any("llms.txt" in chunk.text for chunk in chunks)
 
 
 def test_api_page_becomes_one_vectorless_record_per_docstring(tmp_path):

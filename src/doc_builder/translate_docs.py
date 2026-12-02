@@ -53,6 +53,7 @@ import yaml
 from . import translate_html as th
 from .translate_md import translate_md
 from .translate_model import BILL_TO, TranslationFailed, Translator
+from .utils import localize_markdown_pointer, split_markdown_pointer
 
 # Served by huggingface.co: English builds are read from it, translations are written to it.
 DOC_BUCKET = "hf://buckets/hf-doc-build/doc"
@@ -186,6 +187,17 @@ class Store:
                 else:
                     files[entry.path[len(base) :]] = entry.xet_hash
         return files
+
+    def hash(self, data):
+        """The content hash that `walk` lists for a file holding `data`."""
+        if not self.is_bucket:
+            return hashlib.sha256(data).hexdigest()
+        from hf_xet import hash_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "file"
+            path.write_bytes(data)
+            return hash_files([str(path)])[0].hash
 
     def read(self, paths):
         """`{path: bytes}` for the paths that exist."""
@@ -414,8 +426,15 @@ def translate_llms_feeds(source, target, src_dir, dst_dir, library, english):
     translated = target.read(f"{dst_dir}/{p}" for p in order)
     # a page whose Markdown isn't translated yet (e.g. a partial run) keeps its English text
     fallback = source.read(f"{src_dir}/{p}" for p in order if f"{dst_dir}/{p}" not in translated)
+    # Remove the agent header from each page, so llms.txt only has the page text.
     items = [
-        (p, (translated.get(f"{dst_dir}/{p}") or fallback.get(f"{src_dir}/{p}") or b"").decode("utf-8")) for p in order
+        (
+            p,
+            split_markdown_pointer(
+                (translated.get(f"{dst_dir}/{p}") or fallback.get(f"{src_dir}/{p}") or b"").decode("utf-8")
+            )[1],
+        )
+        for p in order
     ]
     with tempfile.TemporaryDirectory() as directory:
         written = write_llms_feeds(
@@ -464,18 +483,24 @@ def translate_version(source, target, state, translator, library, version, langu
         print(f"{dst_dir}: built by the library's docs build, skipping")
         return
 
+    def is_settled(entry):
+        """Translated, or given up after MAX_TRIES translations of the same English."""
+        return entry.get("complete", True) or entry.get("tries", 0) >= MAX_TRIES
+
     def outdated(path):
         entry = tracked.get(path)
         if entry is None or entry["source"] != english[path]:
             return True
         if path.endswith(".html") and entry.get("blocks", 1) < BLOCKS_VERSION:
             return True
-        return not entry.get("complete", True) and entry.get("tries", 0) < MAX_TRIES
+        return not is_settled(entry)
 
-    def tries(path):
+    def tries(path, same_english=None):
         """Translations of the current English of `path` with blocks kept in English, this one included."""
         previous = tracked.get(path)
-        return (previous.get("tries", 0) if previous and previous["source"] == english[path] else 0) + 1
+        if same_english is None:
+            same_english = previous is not None and previous["source"] == english[path]
+        return (previous.get("tries", 0) if previous and same_english else 0) + 1
 
     pages = sorted(p for p in english if p.endswith(".html") and outdated(p))
     markdown = sorted(p for p in english if p.endswith(".md") and outdated(p))
@@ -553,12 +578,32 @@ def translate_version(source, target, state, translator, library, version, langu
             data = source.read([f"{src_dir}/{path}"]).get(f"{src_dir}/{path}")
             if data is None:
                 continue
+            # Don't send the agent header to the translator.
+            # Instead, build a new header with the links for this language.
+            pointer, content = split_markdown_pointer(data.decode("utf-8"))
+            pointer = localize_markdown_pointer(pointer, language)
+            # The page without its header is hashed like a file: a page translated before the English
+            # had a header was tracked with that same hash as its "source".
+            text = source.hash(content.encode("utf-8"))
+            previous = tracked.get(path)
+            same_text = previous is not None and previous.get("text", previous["source"]) == text
+            if same_text and is_settled(previous):
+                # Only the header changed: keep the translation (and its tries), with the new header.
+                translated = target.read([f"{dst_dir}/{path}"]).get(f"{dst_dir}/{path}")
+                if translated is not None:
+                    md = pointer + split_markdown_pointer(translated.decode("utf-8"))[1]
+                    pending[path] = (md.encode(), {**previous, "source": english[path], "text": text})
+                    print(f"  [{i}/{len(markdown)}] {path}: header updated")
+                    if len(pending) >= FLUSH_EVERY:
+                        flush()
+                    continue
             md, blocks, failed = translate_md(
-                data.decode("utf-8"), translator.translate_markup, library, version, language, workers
+                content, translator.translate_markup, library, version, language, workers
             )
-            entry = {"source": english[path], "complete": failed == 0}
+            md = pointer + md
+            entry = {"source": english[path], "text": text, "complete": failed == 0}
             if failed:
-                entry.update(english_blocks=failed, tries=tries(path))
+                entry.update(english_blocks=failed, tries=tries(path, same_text))
                 stats.incomplete.append((f"{dst_dir}/{path}", failed, blocks))
             pending[path] = (md.encode(), entry)
             stats.pages += 1
@@ -593,7 +638,7 @@ def translate_version(source, target, state, translator, library, version, langu
         target.delete(f"{dst_dir}/{p}" for p in existing if p.startswith("llms-full/") and p not in feeds)
     record["files"] = {p: e for p, e in tracked.items() if p in english}
 
-    settled = all(e.get("complete", True) or e.get("tries", 0) >= MAX_TRIES for e in record["files"].values())
+    settled = all(is_settled(e) for e in record["files"].values())
     done = settled and set(record["files"]) >= {p for p in english if p.endswith(".html")}
     if version != "main" and done:
         record["frozen"] = True
