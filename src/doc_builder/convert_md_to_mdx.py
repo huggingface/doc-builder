@@ -39,7 +39,12 @@ def convert_md_to_mdx(md_text, page_info):
     """
     Convert a document written in md to mdx.
     """
+    from .utils import markdown_meta_description
+
     processed_md = add_copy_menu_before_first_h1(process_md(md_text, page_info))
+    # huggingface.co reads the page's title and description from hf:doc:metadata
+    description = markdown_meta_description(md_text)
+    metadata = f"{{withDescription(metadata, {json.dumps(description)})}}" if description else "{metadata}"
     return (
         """<script lang="ts">
 import {onMount} from "svelte";
@@ -76,9 +81,21 @@ onMount(() => {
     const urlParams = new URLSearchParams(window.location.search);
     fw = urlParams.get("fw") || "pt";
 });
+// the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
+// Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
+// so the JSON spells it "\\u003e".
+const withDescription = (metadata: string, description: string) => {
+    try {
+        return JSON.stringify({ ...JSON.parse(metadata), description }).replaceAll(">", "\\\\u003e");
+    } catch {
+        return metadata;
+    }
+};
 </script>
 <svelte:head>
-  <meta name="hf:doc:metadata" content={metadata} >
+  <meta name="hf:doc:metadata" content="""
+        + metadata
+        + """ >
 </svelte:head>
 
 <!--HF DOCBUILD BODY START-->

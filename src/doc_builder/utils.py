@@ -326,10 +326,24 @@ def write_markdown_route_file(source_file, destination_file, pointer=""):
     return content
 
 
-# Per-section full text, next to llms-full.txt: `llms-full/<section>.txt`.
+# Per-section full text, next to llms-full.txt: `llms-full/<section>.txt`, or
+# `llms-full/<section>-<n>.txt` when a section doesn't fit in one fetch.
 LLMS_SECTIONS_DIR = "llms-full"
+# The text of every page in one file, when llms-full.txt is an index (see `write_llms_feeds`).
+LLMS_ALL_FILE = f"{LLMS_SECTIONS_DIR}/all.txt"
 # A page's description in llms.txt: its first sentence, up to this many characters.
 LLMS_DESCRIPTION_MAX = 200
+# Roughly how many characters an agent's fetch tool returns in one call. The tool cuts off the rest
+# of a longer file, so `write_llms_feeds` keeps llms.txt and the files of llms-full under this.
+LLMS_FETCH_CAP = 100_000
+# The longest page description to try, in this order, when llms.txt doesn't fit in one fetch.
+# A model page keeps its tasks (see `markdown_page_tasks`) at every length.
+LLMS_SHORT_DESCRIPTION_MAX = (120, 80, 50, 0)
+# An API heading of a class that does a task: `## RfDetrForObjectDetection[[transformers.RfDetrForObjectDetection]]`
+_TASK_CLASS_RE = re.compile(r"^## [A-Z]\w*?For([A-Z]\w*?)(?:\[\[[^\]\n]*\]\])?[ \t]*$", re.M)
+# The words of a CamelCase name: "CausalLM" -> "Causal", "LM"; "Seq2SeqLM" -> "Seq2Seq", "LM"
+_CAMEL_WORD_RE = re.compile(r"[A-Z]?[a-z]+(?:\d+[A-Z][a-z]+)*|[A-Z]+\d*(?![a-z])|\d+")
+_TASK_SPELLING = {"pre training": "pretraining"}
 # The end of a sentence: not the period of an abbreviation such as "e.g.".
 _SENTENCE_END_RE = re.compile(
     r"(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\betc\.)(?<!\bvs\.)(?<!\bcf\.)(?<=[.!?])\s+(?=[A-Z0-9\"“(\[`])|(?<=[。！？])"
@@ -401,6 +415,54 @@ def markdown_page_description(markdown_text: str) -> str:
             sentence = sentence[:LLMS_DESCRIPTION_MAX].rsplit(" ", 1)[0].rstrip(",;:") + "…"
         return sentence
     return ""
+
+
+def markdown_meta_description(markdown_text: str) -> str:
+    """
+    A page's description for search results and link previews, which huggingface.co puts in the page's
+    `<meta name="description">`. It's the description llms.txt gives the page, as plain text.
+    `markdown_text` may be the page's source, with doc-builder links such as [`Pipeline`].
+    """
+
+    def link_text(match: re.Match) -> str:
+        # the text doc-builder shows for [`name`] (see `resolve_links_in_text`): [`~a.B`] is "B"
+        # and [`a.B#param`] is "param"
+        name = match.group(1)
+        if "#" in name:
+            return name.split("#", 1)[1]
+        return name.split(".")[-1] if name.startswith("~") else name
+
+    markdown_text = re.sub(r"\[`([^`\]\n]+)`\](?!\()", link_text, markdown_text)
+    # [Name] that isn't a link, an image, or a [[anchor]]
+    markdown_text = re.sub(r"(?<![\[!\]])\[([^\[\]\n]+)\](?![(\[\]])", r"\1", markdown_text)
+    description = markdown_page_description(markdown_text).replace("`", "")
+    # inline HTML such as <b> or <kbd>: its text stays
+    return re.sub(r"\s+", " ", re.sub(r"</?[A-Za-z][^<>\n]*>", "", description)).strip()
+
+
+def markdown_page_tasks(markdown_text: str) -> list[str]:
+    """
+    The tasks of a model page, from the classes it documents: `RfDetrForObjectDetection` does
+    "object detection", `LlamaForCausalLM` "causal LM". In page order, each once. Empty for a page
+    that documents no `<Model>For<Task>` class.
+    """
+    tasks = []
+    for name in _TASK_CLASS_RE.findall("\n".join(_strip_fenced_code(markdown_text))):
+        words = [w if w.isupper() else w.lower() for w in _CAMEL_WORD_RE.findall(name)]
+        task = " ".join(words)
+        task = _TASK_SPELLING.get(task, task)
+        if task and task not in tasks:
+            tasks.append(task)
+    return tasks
+
+
+def _shorten(text: str, max_length: int) -> str:
+    """`text`, cut at a word to at most `max_length` characters (with its `…`)."""
+    if len(text) <= max_length:
+        return text
+    if max_length < 2:
+        return ""
+    return text[: max_length - 1].rsplit(" ", 1)[0].rstrip(",;:.") + "…"
 
 
 def _toctree_sections(toctree, pages: set[str]) -> list[tuple[list[str], list[tuple[str, str]]]]:
@@ -489,6 +551,18 @@ def _collect_markdown_from_output(output_dir: Path) -> list[tuple[str, str]]:
     return markdown_items
 
 
+def llms_full_intro(fetch_cap: int) -> list[str]:
+    """
+    The lines at the top of llms-full.txt when it lists the files of the full text instead of
+    holding it (see `write_llms_feeds`): what the list is and how an agent should use it.
+    """
+    return [
+        f"> The full text of these docs, split into files of at most {fetch_cap:,} characters so each fits in one"
+        " fetch. Each file lists the pages it holds: find your page in the lists below and fetch that file."
+        " For a single page, its Markdown link in llms.txt is smaller."
+    ]
+
+
 def write_llms_feeds(
     output_dir: Path,
     markdown_items: Sequence[tuple[str, str]] | None = None,
@@ -498,6 +572,7 @@ def write_llms_feeds(
     language: str | None = None,
     is_python_module: bool = True,
     toctree: list | None = None,
+    fetch_cap: int = LLMS_FETCH_CAP,
 ) -> list[str]:
     """
     Generate llms.txt and llms-full.txt files alongside the documentation output.
@@ -508,6 +583,18 @@ def write_llms_feeds(
       "Optional".
     - llms-full.txt is llms.txt followed by the text of every page, in the same order.
     - `llms-full/<section>.txt` has the text of the pages of one section, for a size in between.
+
+    An agent reads a file in one fetch, which returns about `fetch_cap` characters. For big docs,
+    each feed stays under that limit:
+
+    - When llms.txt is longer than `fetch_cap`, its links become relative to the docs' URL. If it's
+      still too long, the descriptions get shorter (`LLMS_SHORT_DESCRIPTION_MAX`). A model page's
+      description starts with its tasks (see `markdown_page_tasks`). Every page stays listed, because
+      an agent that doesn't find a page in llms.txt guesses its URL.
+    - A section longer than `fetch_cap` is split into `llms-full/<section>-<n>.txt` files that each
+      fit. A page longer than `fetch_cap` gets a file of its own.
+    - When llms-full.txt is longer than `fetch_cap`, it lists those files and the pages each one
+      holds. The text of every page in one file is in `llms-full/all.txt`.
 
     Returns the files written, relative to `output_dir`.
     """
@@ -585,28 +672,36 @@ def write_llms_feeds(
             groups.append((trail[0], []))
         groups[-1][1].append((trail[1:], entries))
 
-    def entry_line(page: str, title: str) -> str:
-        relative_path, markdown_text = pages[page]
-        line = f"- [{_link_text(title)}]({build_url(relative_path)})"
-        description = markdown_page_description(markdown_text)
+    descriptions = {page: markdown_page_description(text) for page, (_, text) in pages.items()}
+    tasks = {page: ", ".join(markdown_page_tasks(text)) for page, (_, text) in pages.items()}
+
+    def entry_line(page: str, title: str, relative: bool = False, short: int | None = None) -> str:
+        """
+        A page's line in an index. `relative`: the link is relative to `base_url`. `short`: the
+        description is at most this long, after the tasks of a model page.
+        """
+        relative_path, _ = pages[page]
+        url = quote(relative_path.lstrip("/"), safe="/") if relative else build_url(relative_path)
+        line = f"- [{_link_text(title)}]({url})"
+        description = descriptions[page]
+        if short is not None:
+            description = "; ".join(d for d in (tasks[page], _shorten(description, short)) if d)
         return f"{line}: {description}" if description else line
 
-    def index_lines(heading: str, subsections: list) -> list[str]:
+    def index_lines(heading: str, subsections: list, **entry_options) -> list[str]:
         lines = [f"## {heading}", ""]
         for subheadings, entries in subsections:
             if subheadings:
                 lines += [f"### {' / '.join(subheadings)}", ""]
-            lines += [entry_line(page, title) for page, title in entries] + [""]
+            lines += [entry_line(page, title, **entry_options) for page, title in entries] + [""]
         return lines
 
+    def page_text(page: str, title: str) -> list[str]:
+        relative_path, markdown_text = pages[page]
+        return [f"### {title}", build_url(relative_path), ""] + ([markdown_text, ""] if markdown_text else [])
+
     def full_text(subsections: list) -> list[str]:
-        lines = []
-        for _, entries in subsections:
-            for page, title in entries:
-                relative_path, markdown_text = pages[page]
-                lines += [f"### {title}", build_url(relative_path), ""]
-                lines += [markdown_text, ""] if markdown_text else []
-        return lines
+        return [line for _, entries in subsections for page, title in entries for line in page_text(page, title)]
 
     def text_of(lines: list[str]) -> str:
         return "\n".join(lines).rstrip() + "\n"
@@ -622,44 +717,128 @@ def write_llms_feeds(
     index = [line for heading, subsections in groups for line in index_lines(heading, subsections)]
     full = full_text([subsection for _, subsections in groups for subsection in subsections])
 
-    # one file per section, for when llms-full.txt is too big
+    def section_text(heading: str, subsections: list, part: str = "") -> str:
+        title = f"# {header_title}: {heading}" + (f" ({part})" if part else "")
+        return text_of([title, ""] + index_lines(heading, subsections) + full_text(subsections))
+
+    def split_section(heading: str, subsections: list) -> list[list]:
+        """
+        The pages of a section, in parts whose files each fit in one fetch, in order. A part keeps
+        the subsection headings of its pages. A page too long for one fetch is a part of its own.
+        """
+        parts: list[list] = [[]]
+        for subheadings, entries in subsections:
+            for entry in entries:
+                part = parts[-1]
+                if part and part[-1][0] == subheadings:
+                    candidate = part[:-1] + [(subheadings, part[-1][1] + [entry])]
+                else:
+                    candidate = part + [(subheadings, [entry])]
+                # leave room for a label like "part 100 of 100", since the number of parts isn't known yet
+                if part and len(section_text(heading, candidate, "part 100 of 100")) > fetch_cap:
+                    parts.append([(subheadings, [entry])])
+                else:
+                    parts[-1] = candidate
+        return parts
+
+    # the text of each section, in files that each fit in one fetch:
+    # (section, part number, number of parts, path, text, pages)
     sections_dir = output_dir / LLMS_SECTIONS_DIR
     if sections_dir.is_dir():
         shutil.rmtree(sections_dir)
-    section_files, slugs = [], set()
+    section_files, slugs = [], {Path(LLMS_ALL_FILE).stem}
+
+    def file_names(slug: str, count: int) -> list[str]:
+        """
+        The names a section with `count` files takes: "api", plus "api-1", "api-2", ... when it's
+        split. No other section may take any of them, so a section named "API 2" isn't "api-2".
+        """
+        return [slug] + ([f"{slug}-{number}" for number in range(1, count + 1)] if count > 1 else [])
+
     for i, (heading, subsections) in enumerate(groups, 1):
+        text = section_text(heading, subsections)
+        parts = [subsections] if len(text) <= fetch_cap else split_section(heading, subsections)
         base = _slug(heading) or f"section-{i}"
         slug, n = base, 2
-        while slug in slugs:
+        while slugs.intersection(file_names(slug, len(parts))):
             slug, n = f"{base}-{n}", n + 1
-        slugs.add(slug)
-        relative_path = f"{LLMS_SECTIONS_DIR}/{slug}.txt"
-        text = text_of(
-            [f"# {header_title}: {heading}", ""] + index_lines(heading, subsections) + full_text(subsections)
-        )
-        page_count = sum(len(entries) for _, entries in subsections)
-        section_files.append((heading, relative_path, text, page_count))
+        slugs.update(file_names(slug, len(parts)))
+        for number, part in enumerate(parts, 1):
+            entries = [entry for _, part_entries in part for entry in part_entries]
+            if len(parts) == 1:
+                section_files.append((heading, 1, 1, f"{LLMS_SECTIONS_DIR}/{slug}.txt", text, entries))
+            else:
+                relative_path = f"{LLMS_SECTIONS_DIR}/{slug}-{number}.txt"
+                part_text = section_text(heading, part, f"part {number} of {len(parts)}")
+                section_files.append((heading, number, len(parts), relative_path, part_text, entries))
 
     full_size = _size(len(text_of(header + index + full).encode("utf-8")))
-    header += [
-        "Each page below links to its Markdown. The text of every page is in "
-        f"[llms-full.txt]({build_url('llms-full.txt')}) ({full_size}), and the text of each section in:",
-        "",
-    ]
-    for heading, path, text, count in section_files:
-        pages_count = f"{count} page{'s' if count > 1 else ''}"
-        header.append(
-            f"- [{_link_text(heading)}]({build_url(path)}): {pages_count}, {_size(len(text.encode('utf-8')))}"
-        )
-    header.append("")
+    # llms-full.txt has the text of every page. When that's more than one fetch, it lists the files
+    # that have the text instead.
+    full_is_index = len(text_of(header + index + full)) > fetch_cap
+
+    def file_line(heading: str, number: int, count: int, path: str, text: str, entries: list) -> str:
+        name = heading if count == 1 else f"{heading}, part {number} of {count}"
+        line = f"- [{_link_text(name)}]({build_url(path)}): "
+        line += f"{len(entries)} page{'s' if len(entries) > 1 else ''}, {_size(len(text.encode('utf-8')))}"
+        if not full_is_index:
+            return line
+        too_long = " (longer than one fetch)" if len(text) > fetch_cap else ""
+        return f"{line}{too_long}: " + ", ".join(title for _, title in entries)
+
+    def llms_header(relative: bool) -> list[str]:
+        lines = list(header)
+        if relative:
+            lines += [f"Links are relative to {base_url.rstrip('/')}/.", ""]
+        if full_is_index:
+            lines += [
+                "Each page below links to its Markdown. The text of every page is in files that each fit in one "
+                f"fetch: [llms-full.txt]({build_url('llms-full.txt')}) lists them, and the pages each one holds.",
+                "",
+            ]
+        else:
+            lines += [
+                "Each page below links to its Markdown. The text of every page is in "
+                f"[llms-full.txt]({build_url('llms-full.txt')}) ({full_size}), and the text of each section in:",
+                "",
+            ]
+            lines += [file_line(*section_file) for section_file in section_files] + [""]
+        return lines
+
+    # fit llms.txt in one fetch: try relative links, then shorter descriptions
+    llms = text_of(llms_header(False) + index)
+    if len(llms) > fetch_cap and base_url and base_url.startswith("https://"):
+        for short in (None, *LLMS_SHORT_DESCRIPTION_MAX):
+            options = {"relative": True, "short": short}
+            short_index = [line for heading, subs in groups for line in index_lines(heading, subs, **options)]
+            llms = text_of(llms_header(True) + short_index)
+            if len(llms) <= fetch_cap:
+                break
+
+    if full_is_index:
+        full_index = [f"# {header_title}: full text", ""] + llms_full_intro(fetch_cap) + [""]
+        full_index += [
+            f"The text of every page in one file: [{LLMS_ALL_FILE}]({build_url(LLMS_ALL_FILE)}) ({full_size}).",
+            "",
+        ]
+        for heading, _ in groups:
+            full_index += [f"## {heading}", ""]
+            full_index += [file_line(*f) for f in section_files if f[0] == heading] + [""]
+        llms_full = text_of(full_index)
+    else:
+        llms_full = text_of(llms_header(False) + index + full)
 
     written = ["llms.txt", "llms-full.txt"]
-    output_dir.joinpath("llms.txt").write_text(text_of(header + index), encoding="utf-8")
-    output_dir.joinpath("llms-full.txt").write_text(text_of(header + index + full), encoding="utf-8")
+    output_dir.joinpath("llms.txt").write_text(llms, encoding="utf-8")
+    output_dir.joinpath("llms-full.txt").write_text(llms_full, encoding="utf-8")
     sections_dir.mkdir(parents=True, exist_ok=True)
-    for _, relative_path, text, _ in section_files:
+    if full_is_index:
+        output_dir.joinpath(LLMS_ALL_FILE).write_text(text_of(llms_header(False) + index + full), encoding="utf-8")
+    for _, _, _, relative_path, text, _ in section_files:
         output_dir.joinpath(relative_path).write_text(text, encoding="utf-8")
         written.append(relative_path)
+    if full_is_index:
+        written.append(LLMS_ALL_FILE)
     return written
 
 

@@ -376,8 +376,13 @@ def llms_pages(llms, pages):
     """The `pages` (Markdown paths) an English llms.txt links to, in its order, and the base URL of its links."""
     order, base = [], None
     # a feed written on Windows has CRLF line endings
+    llms = llms.replace("\r\n", "\n")
+    # a big llms.txt has links relative to the docs' URL, which its header gives (see `write_llms_feeds`)
+    relative_to = re.search(r"^Links are relative to (https://\S+?)/?\.$", llms, re.M)
     # `- [title](url)`, optionally followed by `: description`; brackets in titles are escaped
-    for url in re.findall(r"^- \[(?:\\.|[^\]\\])*\]\((\S+?)\)(?:: .*)?$", llms.replace("\r\n", "\n"), re.M):
+    for url in re.findall(r"^- \[(?:\\.|[^\]\\])*\]\((\S+?)\)(?:: .*)?$", llms, re.M):
+        if relative_to and not re.match(r"[a-z]+://", url):
+            url = f"{relative_to.group(1)}/{url}"
         # the longest match: ".../xet/index.md" also ends with "/index.md"
         page = max((p for p in pages if url.endswith("/" + quote(p, safe="/"))), key=len, default=None)
         if page and page not in order:

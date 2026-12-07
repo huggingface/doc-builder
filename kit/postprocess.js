@@ -20,8 +20,9 @@ function readFiles(directory) {
 }
 
 // Regex to match `meta name="hf:doc:metadata"`, rendered from the page's
-// `<svelte:head>` (see doc_builder/convert_md_to_mdx.py)
-const REGEX_HF_METADATA = /<meta\s+name="hf:doc:metadata"[^>]*>/;
+// `<svelte:head>` (see doc_builder/convert_md_to_mdx.py). Svelte doesn't escape ">" in an
+// attribute, so the tag ends at the first ">" after the closing quote of `content`.
+const REGEX_HF_METADATA = /<meta\s+name="hf:doc:metadata"\s+content="[^"]*"[^>]*>/;
 
 function processFile(filePath) {
 	// Read the file synchronously

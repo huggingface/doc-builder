@@ -76,9 +76,19 @@ onMount(() => {
     const urlParams = new URLSearchParams(window.location.search);
     fw = urlParams.get("fw") || "pt";
 });
+// the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
+// Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
+// so the JSON spells it "\\u003e".
+const withDescription = (metadata: string, description: string) => {
+    try {
+        return JSON.stringify({ ...JSON.parse(metadata), description }).replaceAll(">", "\\\\u003e");
+    } catch {
+        return metadata;
+    }
+};
 </script>
 <svelte:head>
-  <meta name="hf:doc:metadata" content={metadata} >
+  <meta name="hf:doc:metadata" content={withDescription(metadata, "Lorem ipsum dolor sit amet, consectetur adipiscing elit")} >
 </svelte:head>
 
 <!--HF DOCBUILD BODY START-->
@@ -93,6 +103,22 @@ HF_DOC_BODY_END
 
 """
         self.assertEqual(convert_md_to_mdx(md_text, page_info), expected_conversion)
+
+    def test_metadata_has_the_page_description(self):
+        # huggingface.co reads the description for the page's <meta name="description">: plain text, no doc-builder links
+        page_info = {"package_name": "transformers", "version": "main", "language": "en"}
+        md_text = '# ViT\n\n[`ViTModel`] is a "transformer" for {images}. It is old.\n\n[[autodoc]] ViTModel'
+        result = convert_md_to_mdx(md_text, page_info)
+        self.assertIn(
+            '<meta name="hf:doc:metadata" content={withDescription(metadata, '
+            '"ViTModel is a \\"transformer\\" for {images}.")} >',
+            result,
+        )
+        # a page with no prose keeps its metadata as it is
+        result = convert_md_to_mdx("# API\n\n[[autodoc]] ViTModel", page_info)
+        self.assertIn('<meta name="hf:doc:metadata" content={metadata} >', result)
+        # Svelte leaves ">" in an attribute, and kit/postprocess.js ends the tag at the first one
+        self.assertIn('.replaceAll(">", "\\\\u003e")', result)
 
     def test_add_copy_menu_when_existing_float_right_block(self):
         page_info = {"package_name": "transformers", "version": "main", "language": "en"}
