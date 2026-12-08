@@ -15,6 +15,8 @@
 
 import contextlib
 import io
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -78,10 +80,12 @@ onMount(() => {
 });
 // the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
 // Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
-// so the JSON spells it "\\u003e".
+// so the JSON spells it "\\u003e". huggingface.co reads two backslashes as one, so a backslash is "\\u005c".
 const withDescription = (metadata: string, description: string) => {
     try {
-        return JSON.stringify({ ...JSON.parse(metadata), description }).replaceAll(">", "\\\\u003e");
+        return JSON.stringify({ ...JSON.parse(metadata), description })
+            .replaceAll("\\\\\\\\", "\\\\u005c")
+            .replaceAll(">", "\\\\u003e");
     } catch {
         return metadata;
     }
@@ -111,9 +115,17 @@ HF_DOC_BODY_END
         result = convert_md_to_mdx(md_text, page_info)
         self.assertIn(
             '<meta name="hf:doc:metadata" content={withDescription(metadata, '
-            '"ViTModel is a \\"transformer\\" for {images}.")} >',
+            '"ViTModel is a \\"transformer\\" for \\u007bimages\\u007d.")} >',
             result,
         )
+        # The kit reads the whole page before Svelte does: `<`, `>`, `$...$` or `\(...\)` in the head would break
+        # the page's build (mdsvex wraps <svelte:head> in a <p>, or KaTeX HTML lands in the string).
+        md_text = "# ViT\n\nIt maps x -> y for n < 3, predicts $x_0$ and \\(y\\) with {#if} `code`. It is old."
+        head = next(line for line in convert_md_to_mdx(md_text, page_info).splitlines() if "hf:doc:metadata" in line)
+        literal = re.search(r"withDescription\(metadata, (\".*\")\)\} >$", head).group(1)
+        self.assertFalse(set("<>${}`") & set(literal), literal)
+        self.assertNotIn("\\\\", literal)
+        self.assertEqual(json.loads(literal), "It maps x -> y for n < 3, predicts $x_0$ and \\(y\\) with {#if} code.")
         # a page with no prose keeps its metadata as it is
         result = convert_md_to_mdx("# API\n\n[[autodoc]] ViTModel", page_info)
         self.assertIn('<meta name="hf:doc:metadata" content={metadata} >', result)

@@ -195,3 +195,13 @@ test("page flags apply to their own page only, when pages are preprocessed concu
 		assert.match(plainPage, /wrap=\{false\}/);
 	}
 });
+
+test("page metadata is the JSON of its headings, backslashes and quotes included", async () => {
+	const code = await render('# Match \\d `"x"` digits\n\n## Next');
+	const literal = code.match(/export const metadata = ('(?:[^'\\]|\\.)*');/)[1];
+	// the string the page's script gets
+	const metadata = new Function(`return ${literal}`)();
+	assert.equal(JSON.parse(metadata).title, 'Match \\d "x" digits');
+	// huggingface.co reads two backslashes as one
+	assert.equal(JSON.parse(metadata.replaceAll("\\\\", "\\")).title, 'Match \\d "x" digits');
+});

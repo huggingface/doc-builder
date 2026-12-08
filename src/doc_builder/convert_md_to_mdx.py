@@ -35,6 +35,21 @@ _FLOAT_RIGHT_BLOCK_PATTERN = re.compile(
 )
 
 
+# The kit's preprocessors read the whole page before Svelte parses it, `<svelte:head>` included:
+# a `<` or `>` ends mdsvex's HTML block, `$...$` and `\(...\)` become KaTeX HTML, and `{`/`}` can
+# start a Svelte block. Any of them in a string of the head breaks the page's build.
+_SVELTE_HEAD_UNSAFE_RE = re.compile(r"\\\\|[<>${}`]")
+
+
+def svelte_head_string(text):
+    """
+    `text` as a JavaScript string literal for an expression in the page's `<svelte:head>`, with the
+    characters the kit's preprocessors act on spelled as `\\uXXXX` escapes (the string is the same).
+    """
+    literal = json.dumps(text)  # ASCII only: `"` and the other characters it escapes are escapes already
+    return _SVELTE_HEAD_UNSAFE_RE.sub(lambda m: "\\u005c" if m[0] == "\\\\" else f"\\u{ord(m[0]):04x}", literal)
+
+
 def convert_md_to_mdx(md_text, page_info):
     """
     Convert a document written in md to mdx.
@@ -44,7 +59,7 @@ def convert_md_to_mdx(md_text, page_info):
     processed_md = add_copy_menu_before_first_h1(process_md(md_text, page_info))
     # huggingface.co reads the page's title and description from hf:doc:metadata
     description = markdown_meta_description(md_text)
-    metadata = f"{{withDescription(metadata, {json.dumps(description)})}}" if description else "{metadata}"
+    metadata = f"{{withDescription(metadata, {svelte_head_string(description)})}}" if description else "{metadata}"
     return (
         """<script lang="ts">
 import {onMount} from "svelte";
@@ -83,10 +98,12 @@ onMount(() => {
 });
 // the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
 // Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
-// so the JSON spells it "\\u003e".
+// so the JSON spells it "\\u003e". huggingface.co reads two backslashes as one, so a backslash is "\\u005c".
 const withDescription = (metadata: string, description: string) => {
     try {
-        return JSON.stringify({ ...JSON.parse(metadata), description }).replaceAll(">", "\\\\u003e");
+        return JSON.stringify({ ...JSON.parse(metadata), description })
+            .replaceAll("\\\\\\\\", "\\\\u005c")
+            .replaceAll(">", "\\\\u003e");
     } catch {
         return metadata;
     }

@@ -374,9 +374,21 @@ def rewrite_links(body, library, version, language):
     return re.sub(re.escape(source) + r"(?!_app/)", f'href="/docs/{library}/{version}/{language}/', body)
 
 
-def translate_metadata(metadata_line, titles_by_anchor):
+# A JSON string's text in the metadata attribute: `\&quot;` is an escaped quote inside it.
+_METADATA_STRING = r"((?:\\(?:&quot;|.)|(?!&quot;)[^\\])*)"
+
+
+def _metadata_string(text):
+    """`text` as a JSON string's text in the metadata attribute, encoded like the rest of it."""
+    # moon-landing reads two backslashes as one, so a backslash is spelled `\`
+    encoded = json.dumps(text, ensure_ascii=False)[1:-1].replace("\\\\", "\\u005c")
+    return html.escape(encoded, quote=False).replace('"', "&quot;")
+
+
+def translate_metadata(metadata_line, titles_by_anchor, description=None):
     """
-    Translate the titles of the page metadata (page title and heading menu) by heading anchor.
+    Translate the titles of the page metadata (page title and heading menu) by heading anchor,
+    and the page's description (see `markdown_meta_description`) to `description` if given.
 
     Titles are replaced in place: moon-landing decodes this attribute with its own unescaping,
     so the rest of the encoded JSON must stay byte-identical.
@@ -384,20 +396,36 @@ def translate_metadata(metadata_line, titles_by_anchor):
     if not METADATA_RE.search(metadata_line):
         raise ValueError("Page has no hf:doc:metadata")
     pair = re.compile(
-        r"&quot;title&quot;:&quot;((?:(?!&quot;).)*)&quot;,&quot;local&quot;:&quot;((?:(?!&quot;).)*)&quot;"
+        rf"&quot;title&quot;:&quot;{_METADATA_STRING}&quot;,&quot;local&quot;:&quot;((?:(?!&quot;).)*)&quot;"
     )
 
     def replace(m):
         anchor = html.unescape(m[2])
         if anchor not in titles_by_anchor:
             return m[0]
-        encoded = json.dumps(titles_by_anchor[anchor], ensure_ascii=False)[1:-1]
-        encoded = html.escape(encoded, quote=False).replace('"', "&quot;")
+        encoded = _metadata_string(titles_by_anchor[anchor])
         return f"&quot;title&quot;:&quot;{encoded}&quot;,&quot;local&quot;:&quot;{m[2]}&quot;"
 
-    return pair.sub(replace, metadata_line)
+    metadata_line = pair.sub(replace, metadata_line)
+    if description is not None:
+        metadata_line = re.sub(
+            rf"(&quot;description&quot;:&quot;){_METADATA_STRING}(&quot;)",
+            lambda m: m[1] + _metadata_string(description) + m[3],
+            metadata_line,
+            count=1,
+        )
+    return metadata_line
+
+
+def _metadata(metadata_line):
+    m = METADATA_RE.search(metadata_line)
+    return json.loads(html.unescape(m[2])) if m else {}
 
 
 def page_title(metadata_line):
-    m = METADATA_RE.search(metadata_line)
-    return json.loads(html.unescape(m[2])).get("title") if m else None
+    return _metadata(metadata_line).get("title")
+
+
+def page_description(metadata_line):
+    """The page's description (see `markdown_meta_description`), if its metadata has one."""
+    return _metadata(metadata_line).get("description")

@@ -432,6 +432,13 @@ def markdown_meta_description(markdown_text: str) -> str:
             return name.split("#", 1)[1]
         return name.split(".")[-1] if name.startswith("~") else name
 
+    # The source keeps its comments, such as the license at the top of a page: without this, a page
+    # with no H1 would take its description from them. Like the page's Markdown that llms.txt reads
+    # (see `convert_mdx_to_markdown_text`), the page starts at its first heading.
+    markdown_text = re.sub(r"<!--.*?-->", "", markdown_text, flags=re.S)
+    first_heading = re.search(r"^#", markdown_text, flags=re.M)
+    if first_heading:
+        markdown_text = markdown_text[first_heading.start() :]
     markdown_text = re.sub(r"\[`([^`\]\n]+)`\](?!\()", link_text, markdown_text)
     # [Name] that isn't a link, an image, or a [[anchor]]
     markdown_text = re.sub(r"(?<![\[!\]])\[([^\[\]\n]+)\](?![(\[\]])", r"\1", markdown_text)
@@ -747,6 +754,8 @@ def write_llms_feeds(
     if sections_dir.is_dir():
         shutil.rmtree(sections_dir)
     section_files, slugs = [], {Path(LLMS_ALL_FILE).stem}
+    # split sections: (section, path of the list of its parts, index of its first part, number of parts)
+    split_sections = []
 
     def file_names(slug: str, count: int) -> list[str]:
         """
@@ -763,6 +772,8 @@ def write_llms_feeds(
         while slugs.intersection(file_names(slug, len(parts))):
             slug, n = f"{base}-{n}", n + 1
         slugs.update(file_names(slug, len(parts)))
+        if len(parts) > 1:
+            split_sections.append((heading, f"{LLMS_SECTIONS_DIR}/{slug}.txt", len(section_files), len(parts)))
         for number, part in enumerate(parts, 1):
             entries = [entry for _, part_entries in part for entry in part_entries]
             if len(parts) == 1:
@@ -839,6 +850,20 @@ def write_llms_feeds(
         written.append(relative_path)
     if full_is_index:
         written.append(LLMS_ALL_FILE)
+    # A split section's own name lists its parts. That's the URL the section had before it was split,
+    # and the docs bucket keeps the files of earlier builds: without it, the URL would serve old text.
+    for heading, relative_path, first, count in split_sections:
+        lines = [
+            f"# {header_title}: {heading}",
+            "",
+            f"> The text of this section, split into files of at most {fetch_cap:,} characters so each fits in one"
+            f" fetch. Each file lists the pages it holds: find your page below and fetch that file."
+            f" [llms-full.txt]({build_url('llms-full.txt')}) lists the files of every section.",
+            "",
+        ]
+        lines += [file_line(*part) for part in section_files[first : first + count]]
+        output_dir.joinpath(relative_path).write_text(text_of(lines), encoding="utf-8")
+        written.append(relative_path)
     return written
 
 

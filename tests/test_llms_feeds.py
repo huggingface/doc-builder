@@ -218,9 +218,9 @@ class BigDocsTester(unittest.TestCase):
 
     def test_sections_are_split_into_files_that_fit(self):
         output_dir, written = self.write(fetch_cap=3000)
-        files = [path for path in written if path.startswith("llms-full/") and path != "llms-full/all.txt"]
+        files = [path for path in written if re.fullmatch(r"llms-full/\S+-\d+\.txt", path)]
         self.assertEqual(files[0], "llms-full/guides-1.txt")
-        self.assertEqual(written[-1], "llms-full/all.txt")
+        self.assertIn("llms-full/all.txt", written)
         pages = []
         for path in files:
             text = (output_dir / path).read_text(encoding="utf-8")
@@ -251,10 +251,30 @@ class BigDocsTester(unittest.TestCase):
         self.assertRegex(
             full, rf"- \[Guides, part 1 of \d\]\({BIG_BASE}/llms-full/guides-1\.txt\): \d pages, \d+ KB: Big, Guide 0"
         )
-        for path in written[2:-1]:
-            self.assertIn(f"({BIG_BASE}/{path})", full)
+        for path in written:
+            if re.fullmatch(r"llms-full/\S+-\d+\.txt", path):
+                self.assertIn(f"({BIG_BASE}/{path})", full)
         everything = (output_dir / "llms-full" / "all.txt").read_text(encoding="utf-8")
         self.assertIn("Generates. Generates.", everything)
+
+    def test_split_section_keeps_its_name(self):
+        # Before it was split, the section was llms-full/guides.txt, and the docs bucket keeps old files:
+        # that URL now lists the parts, instead of serving the text of an old build.
+        output_dir, written = self.write(fetch_cap=3000)
+        parts = [path for path in written if re.fullmatch(r"llms-full/guides-\d+\.txt", path)]
+        self.assertGreater(len(parts), 1)
+        self.assertIn("llms-full/guides.txt", written)
+        listing = (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8")
+        self.assertTrue(listing.startswith("# Big: Guides\n"))
+        self.assertLessEqual(len(listing), 3000)
+        self.assertEqual(re.findall(rf"\({re.escape(BIG_BASE)}/(llms-full/guides-\d+\.txt)\)", listing), parts)
+        self.assertIn(": Big, Guide 0", listing)
+        # a section that fits in one file has no list
+        output_dir, written = self.write(fetch_cap=100_000)
+        self.assertEqual(
+            (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8").splitlines()[0], "# Big: Guides"
+        )
+        self.assertIn("Body text.", (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8"))
 
     def test_page_longer_than_a_fetch_gets_its_own_file(self):
         output_dir, written = self.write(fetch_cap=600)
@@ -310,6 +330,14 @@ class PageTitleAndDescriptionTester(unittest.TestCase):
             "[`Trainer.train#resume`] and <kbd>Ctrl</kbd> -> <b>done</b>. More."
         )
         self.assertEqual(markdown_meta_description(source), "Run Trainer or Trainer with resume and Ctrl -> done.")
+        # A page without an H1 (transformers' gpt_neo.md starts at "## GPT-Neo") doesn't take its license
+        # comment, nor the text before its first heading: the same description as in llms.txt.
+        source = (
+            "<!--Copyright 2021 The HuggingFace Team.\n\nLicensed under the Apache License, Version 2.0. More.\n\n-->\n"
+            "*This model was released on 2021-03-21.*\n\n## GPT-Neo\n\n<!-- a note\n\nwith a gap -->\n\n"
+            "GPT-Neo is an open-source alternative to GPT-3. More."
+        )
+        self.assertEqual(markdown_meta_description(source), "GPT-Neo is an open-source alternative to GPT-3.")
 
     def test_tasks(self):
         page = (
