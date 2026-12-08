@@ -114,6 +114,31 @@ class TranslateDocsTester(unittest.TestCase):
     def tracker(self):
         return json.loads((self.target_dir / ".translation" / LIB / "ja" / "tracker.json").read_text())
 
+    def test_page_description_is_translated(self):
+        # a page built with a description in its metadata (huggingface.co's <meta name="description">)
+        page = self.source_dir / LIB / "main" / "en" / "index.html"
+        text = page.read_text(encoding="utf-8")
+        page.write_text(
+            text.replace(
+                "&quot;depth&quot;:1}", "&quot;depth&quot;:1,&quot;description&quot;:&quot;Checks hydration.&quot;}", 1
+            ),
+            encoding="utf-8",
+        )
+        self.run_job()
+        self.assertEqual(
+            th.page_description(self.ja("main", "index.html").read_text(encoding="utf-8")), "訳Checks hydration."
+        )
+        # one that fails stays in English, and the page is tried again like for any block kept in English
+        page.write_text(
+            text.replace(
+                "&quot;depth&quot;:1}", "&quot;depth&quot;:1,&quot;description&quot;:&quot;Fails here.&quot;}", 1
+            ),
+            encoding="utf-8",
+        )
+        self.run_job(FakeModel(fail_on="Fails here."))
+        self.assertEqual(th.page_description(self.ja("main", "index.html").read_text(encoding="utf-8")), "Fails here.")
+        self.assertFalse(self.tracker()["versions"]["main"]["files"]["index.html"]["complete"])
+
     def test_first_run(self):
         self.run_job()
         page = self.ja("main", "index.html").read_text(encoding="utf-8")

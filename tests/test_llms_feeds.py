@@ -24,7 +24,9 @@ from doc_builder.translate_docs import llms_pages
 from doc_builder.utils import (
     docs_base_url,
     localize_markdown_pointer,
+    markdown_meta_description,
     markdown_page_description,
+    markdown_page_tasks,
     markdown_page_title,
     markdown_pointer,
     split_markdown_pointer,
@@ -162,6 +164,148 @@ class LlmsFeedsTester(unittest.TestCase):
         self.assertEqual(set(order), set(PAGES))
 
 
+BIG_BASE = "https://huggingface.co/docs/big/main"
+BIG_TOCTREE = [
+    {
+        "title": "Guides",
+        "sections": [{"local": "index", "title": "Big"}]
+        + [{"local": f"guide{i}", "title": f"Guide {i}"} for i in range(12)],
+    },
+    {
+        "title": "API",
+        "sections": [
+            {"title": "Models", "sections": [{"local": f"model_doc/m{i}", "title": f"M{i}"} for i in range(12)]}
+        ],
+    },
+]
+BIG_PAGES = {"index.md": "# Big\n\nBig docs."}
+for _i in range(12):
+    BIG_PAGES[f"guide{_i}.md"] = (
+        f"# Guide {_i}\n\nThis guide explains how to do thing number {_i} in a lot of detail, with every option and "
+        "caveat spelled out. More.\n\n" + "Body text. " * 30
+    )
+    BIG_PAGES[f"model_doc/m{_i}.md"] = (
+        f"# M{_i}\n\nM{_i} was proposed in a paper by a long list of authors whose names all appear here.\n\n"
+        f"## M{_i}Config[[big.M{_i}Config]]\n\nConfig.\n\n"
+        f"## M{_i}ForObjectDetection[[big.M{_i}ForObjectDetection]]\n\nDetects.\n\n"
+        f"## M{_i}ForCausalLM\n\n" + "Generates. " * 20
+    )
+# table-of-contents order
+BIG_ORDER = ["index.md"] + [f"guide{i}.md" for i in range(12)] + [f"model_doc/m{i}.md" for i in range(12)]
+
+
+class BigDocsTester(unittest.TestCase):
+    """Docs whose feeds don't fit in one fetch (`fetch_cap`, small here) get feeds that do."""
+
+    def write(self, fetch_cap, toctree=BIG_TOCTREE, pages=BIG_PAGES):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        output_dir = Path(tmp.name) / "big" / "main" / "en"
+        output_dir.mkdir(parents=True)
+        (output_dir / "_toctree.yml").write_text(yaml.safe_dump(toctree), encoding="utf-8")
+        written = write_llms_feeds(
+            output_dir, list(pages.items()), package_name="big", version="main", fetch_cap=fetch_cap
+        )
+        return output_dir, written
+
+    def test_small_enough_docs_keep_their_feeds(self):
+        output_dir, written = self.write(fetch_cap=100_000)
+        self.assertEqual(written, ["llms.txt", "llms-full.txt", "llms-full/guides.txt", "llms-full/api.txt"])
+        llms = (output_dir / "llms.txt").read_text(encoding="utf-8")
+        self.assertIn(f"- [M0]({BIG_BASE}/model_doc/m0.md): M0 was proposed in a paper", llms)
+        full = (output_dir / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertTrue(full.startswith(llms.rstrip("\n")))
+
+    def test_sections_are_split_into_files_that_fit(self):
+        output_dir, written = self.write(fetch_cap=3000)
+        files = [path for path in written if re.fullmatch(r"llms-full/\S+-\d+\.txt", path)]
+        self.assertEqual(files[0], "llms-full/guides-1.txt")
+        self.assertIn("llms-full/all.txt", written)
+        pages = []
+        for path in files:
+            text = (output_dir / path).read_text(encoding="utf-8")
+            self.assertLessEqual(len(text), 3000, path)
+            pages += re.findall(rf"^{re.escape(BIG_BASE)}/(\S+)\.md$", text, re.M)
+        # every page, once, in table-of-contents order
+        self.assertEqual(pages, [p.removesuffix(".md") for p in BIG_ORDER])
+        part = (output_dir / files[-1]).read_text(encoding="utf-8")
+        self.assertRegex(part, r"^# Big: API \(part \d of \d\)\n\n## API\n\n### Models\n\n- \[M")
+
+    def test_section_files_have_their_own_names(self):
+        # "Guides" is split into guides-1, guides-2, ...: the section "Guides 2" gets another name
+        toctree = BIG_TOCTREE + [{"title": "Guides 2", "sections": [{"local": "extra", "title": "Extra"}]}]
+        pages = {**BIG_PAGES, "extra.md": "# Extra\n\nOne more page."}
+        output_dir, written = self.write(fetch_cap=3000, toctree=toctree, pages=pages)
+        self.assertEqual(len(written), len(set(written)))
+        self.assertIn("llms-full/guides-2.txt", written)
+        extra = [path for path in written if "Extra" in (output_dir / path).read_text(encoding="utf-8")]
+        self.assertIn("llms-full/guides-2-2.txt", extra)
+        guides_2 = (output_dir / "llms-full/guides-2.txt").read_text(encoding="utf-8")
+        self.assertTrue(guides_2.startswith("# Big: Guides (part 2 of"))
+
+    def test_llms_full_lists_the_files_and_their_pages(self):
+        output_dir, written = self.write(fetch_cap=3000)
+        full = (output_dir / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertLessEqual(len(full), 3000)
+        self.assertIn(f"[llms-full/all.txt]({BIG_BASE}/llms-full/all.txt)", full)
+        self.assertRegex(
+            full, rf"- \[Guides, part 1 of \d\]\({BIG_BASE}/llms-full/guides-1\.txt\): \d pages, \d+ KB: Big, Guide 0"
+        )
+        for path in written:
+            if re.fullmatch(r"llms-full/\S+-\d+\.txt", path):
+                self.assertIn(f"({BIG_BASE}/{path})", full)
+        everything = (output_dir / "llms-full" / "all.txt").read_text(encoding="utf-8")
+        self.assertIn("Generates. Generates.", everything)
+
+    def test_split_section_keeps_its_name(self):
+        # Before it was split, the section was llms-full/guides.txt, and the docs bucket keeps old files:
+        # that URL now lists the parts, instead of serving the text of an old build.
+        output_dir, written = self.write(fetch_cap=3000)
+        parts = [path for path in written if re.fullmatch(r"llms-full/guides-\d+\.txt", path)]
+        self.assertGreater(len(parts), 1)
+        self.assertIn("llms-full/guides.txt", written)
+        listing = (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8")
+        self.assertTrue(listing.startswith("# Big: Guides\n"))
+        self.assertLessEqual(len(listing), 3000)
+        self.assertEqual(re.findall(rf"\({re.escape(BIG_BASE)}/(llms-full/guides-\d+\.txt)\)", listing), parts)
+        self.assertIn(": Big, Guide 0", listing)
+        # a section that fits in one file has no list
+        output_dir, written = self.write(fetch_cap=100_000)
+        self.assertEqual(
+            (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8").splitlines()[0], "# Big: Guides"
+        )
+        self.assertIn("Body text.", (output_dir / "llms-full" / "guides.txt").read_text(encoding="utf-8"))
+
+    def test_page_longer_than_a_fetch_gets_its_own_file(self):
+        output_dir, written = self.write(fetch_cap=600)
+        full = (output_dir / "llms-full.txt").read_text(encoding="utf-8")
+        self.assertRegex(full, r"- \[API, part \d+ of \d+\]\(\S+\): 1 page, \d+ KB \(longer than one fetch\): M0\n")
+
+    def test_llms_txt_fits_in_one_fetch(self):
+        output_dir, _ = self.write(fetch_cap=3000)
+        llms = (output_dir / "llms.txt").read_text(encoding="utf-8")
+        self.assertLessEqual(len(llms), 3000)
+        self.assertIn(f"\nLinks are relative to {BIG_BASE}/.\n", llms)
+        self.assertIn(f"[llms-full.txt]({BIG_BASE}/llms-full.txt) lists them", llms)
+        # every page is still listed; a model page keeps its tasks
+        self.assertEqual(len(re.findall(r"^- \[", llms, re.M)), len(BIG_PAGES))
+        self.assertRegex(llms, r"\n- \[M0\]\(model_doc/m0\.md\): object detection, causal LM")
+        # the translation job reads relative links back
+        order, base = llms_pages(llms, list(BIG_PAGES))
+        self.assertEqual(order, BIG_ORDER)
+        self.assertEqual(base, BIG_BASE)
+
+    def test_descriptions_get_shorter_until_llms_txt_fits(self):
+        lengths = []
+        for fetch_cap in (3000, 2000, 1300):
+            output_dir, _ = self.write(fetch_cap=fetch_cap)
+            llms = (output_dir / "llms.txt").read_text(encoding="utf-8")
+            self.assertLessEqual(len(llms), fetch_cap)
+            lengths.append(len(re.search(r"^- \[Guide 0\].*$", llms, re.M).group(0)))
+        self.assertEqual(lengths, sorted(lengths, reverse=True))
+        self.assertEqual(lengths[-1], len("- [Guide 0](guide0.md)"))
+
+
 class PageTitleAndDescriptionTester(unittest.TestCase):
     def test_title(self):
         self.assertEqual(markdown_page_title("# Robots[[robots]]\n\nText"), "Robots")
@@ -175,6 +319,37 @@ class PageTitleAndDescriptionTester(unittest.TestCase):
         self.assertEqual(markdown_page_description("# T\n\nhttps://example.com\n"), "")
         long = markdown_page_description("# T\n\n" + "word " * 100)
         self.assertTrue(long.endswith("…") and len(long) <= 201)
+
+    def test_meta_description(self):
+        # from the page source: doc-builder links and code spans become plain text
+        source = "# ViT\n\n[`ViTModel`] wraps a [ViT](https://arxiv.org) `encoder`. More."
+        self.assertEqual(markdown_meta_description(source), "ViTModel wraps a ViT encoder.")
+        # the text doc-builder shows for a link, [Name] that isn't one, and inline HTML
+        source = (
+            "# Trainer\n\n[[open-in-colab]]\n\nRun [`~transformers.Trainer`] or [Trainer] with "
+            "[`Trainer.train#resume`] and <kbd>Ctrl</kbd> -> <b>done</b>. More."
+        )
+        self.assertEqual(markdown_meta_description(source), "Run Trainer or Trainer with resume and Ctrl -> done.")
+        # A page without an H1 (transformers' gpt_neo.md starts at "## GPT-Neo") doesn't take its license
+        # comment, nor the text before its first heading: the same description as in llms.txt.
+        source = (
+            "<!--Copyright 2021 The HuggingFace Team.\n\nLicensed under the Apache License, Version 2.0. More.\n\n-->\n"
+            "*This model was released on 2021-03-21.*\n\n## GPT-Neo\n\n<!-- a note\n\nwith a gap -->\n\n"
+            "GPT-Neo is an open-source alternative to GPT-3. More."
+        )
+        self.assertEqual(markdown_meta_description(source), "GPT-Neo is an open-source alternative to GPT-3.")
+
+    def test_tasks(self):
+        page = (
+            "# RF-DETR\n\n## RfDetrConfig[[transformers.RfDetrConfig]]\n\n"
+            "## RfDetrForObjectDetection[[transformers.RfDetrForObjectDetection]]\n\n"
+            "## LlamaForCausalLM\n\n## BartForSeq2SeqLM\n\n## BertForPreTraining\n\n"
+            "## Wav2Vec2ForCTC\n\n## OtherForObjectDetection\n\n```py\n## NotForAHeading\n```\n\n### SubForTask\n"
+        )
+        self.assertEqual(
+            markdown_page_tasks(page), ["object detection", "causal LM", "seq2seq LM", "pretraining", "CTC"]
+        )
+        self.assertEqual(markdown_page_tasks("# Auto\n\n## AutoConfig\n\n## Forecasting"), [])
 
 
 class MarkdownPointerTester(unittest.TestCase):

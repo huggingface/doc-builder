@@ -313,10 +313,24 @@ def translate_page(page, translator, library, version, language, workers=8):
             print(f"  kept in English ({exc}): {th.visible_text(body[block.start : block.end])[:80]!r}")
             return None
 
+    # the page's description for search results and link previews (in its metadata), in the page's language
+    description = th.page_description(metadata)
+
+    def describe():
+        try:
+            return translator.translate_segments([{"id": 0, "text": description}])["0"]
+        except (TranslationFailed, ValueError) as exc:
+            print(f"  description kept in English ({exc}): {description[:80]!r}")
+            return None
+
     with ThreadPoolExecutor(workers) as pool:
+        described = pool.submit(describe) if description else None
         results = list(pool.map(work, blocks))
+    translated_description = described.result() if described else None
 
     edits, titles, failed = [], {}, 0
+    if description and translated_description is None:
+        failed += 1
     for block, block_edits in zip(blocks, results, strict=True):
         if block_edits is None:
             failed += 1
@@ -330,8 +344,10 @@ def translate_page(page, translator, library, version, language, workers=8):
 
     english_title = th.page_title(metadata)
     body = th.rewrite_links(th.apply_edits(body, edits), library, version, language)
-    metadata = th.translate_metadata(metadata, titles)
-    return metadata + "\n" + body, (len(blocks), failed), (english_title, th.page_title(metadata))
+    metadata = th.translate_metadata(metadata, titles, translated_description)
+    # the description counts as a block: kept in English, the page is translated again on the next runs
+    total = len(blocks) + (1 if description else 0)
+    return metadata + "\n" + body, (total, failed), (english_title, th.page_title(metadata))
 
 
 def translate_toctree(source, page_titles, translator, untranslated=()):
@@ -376,8 +392,13 @@ def llms_pages(llms, pages):
     """The `pages` (Markdown paths) an English llms.txt links to, in its order, and the base URL of its links."""
     order, base = [], None
     # a feed written on Windows has CRLF line endings
+    llms = llms.replace("\r\n", "\n")
+    # a big llms.txt has links relative to the docs' URL, which its header gives (see `write_llms_feeds`)
+    relative_to = re.search(r"^Links are relative to (https://\S+?)/?\.$", llms, re.M)
     # `- [title](url)`, optionally followed by `: description`; brackets in titles are escaped
-    for url in re.findall(r"^- \[(?:\\.|[^\]\\])*\]\((\S+?)\)(?:: .*)?$", llms.replace("\r\n", "\n"), re.M):
+    for url in re.findall(r"^- \[(?:\\.|[^\]\\])*\]\((\S+?)\)(?:: .*)?$", llms, re.M):
+        if relative_to and not re.match(r"[a-z]+://", url):
+            url = f"{relative_to.group(1)}/{url}"
         # the longest match: ".../xet/index.md" also ends with "/index.md"
         page = max((p for p in pages if url.endswith("/" + quote(p, safe="/"))), key=len, default=None)
         if page and page not in order:

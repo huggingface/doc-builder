@@ -33,6 +33,18 @@ onMount(() => {
     const urlParams = new URLSearchParams(window.location.search);
     fw = urlParams.get("fw") || "pt";
 });
+// the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
+// Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
+// so the JSON spells it "\u003e". huggingface.co reads two backslashes as one, so a backslash is "\u005c".
+const withDescription = (metadata: string, description: string) => {
+    try {
+        return JSON.stringify({ ...JSON.parse(metadata), description })
+            .replaceAll("\\\\", "\\u005c")
+            .replaceAll(">", "\\u003e");
+    } catch {
+        return metadata;
+    }
+};
 </script>
 <svelte:head>
   <meta name="hf:doc:metadata" content={metadata} >

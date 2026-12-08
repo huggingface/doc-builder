@@ -173,6 +173,23 @@ class TranslateHtmlTester(unittest.TestCase):
         self.assertEqual([s["title"] for s in data["sections"]][:1], ["オプション"])
         self.assertEqual(th.page_title(translated), 'ハイドレーション "確認"')
 
+    def test_translate_metadata_description(self):
+        # line 1 as the kit writes it for a page with a description (see `withDescription` in convert_md_to_mdx.py)
+        metadata, _ = th.split_page(read("page.html"))
+        metadata = metadata.replace(
+            "&quot;depth&quot;:1}",
+            "&quot;depth&quot;:1,&quot;description&quot;:&quot;Map \\u005cd \\&quot;x\\&quot; -\\u003e y &amp; z.&quot;}",
+        )
+        self.assertEqual(th.page_description(metadata), 'Map \\d "x" -> y & z.')
+        translated = th.translate_metadata(metadata, {"options": "オプション"}, '\\d "x" を y と z に -> 対応')
+        data = json.loads(html.unescape(re.search(r'content="(\{.*\})"', translated)[1]).replace("\\\\", "\\"))
+        self.assertEqual(data["description"], '\\d "x" を y と z に -> 対応')
+        self.assertEqual(th.page_description(translated), data["description"])
+        self.assertEqual(data["sections"][0]["title"], "オプション")
+        self.assertNotIn(">", translated.split('content="', 1)[1].split('"', 1)[0])
+        # without a translation, the metadata stays as it is
+        self.assertEqual(th.translate_metadata(metadata, {}), metadata)
+
     def test_still_english_answers_are_rejected(self):
         from doc_builder.translate_model import check_translated
 

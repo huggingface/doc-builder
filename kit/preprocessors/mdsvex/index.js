@@ -296,7 +296,13 @@ function treeVisitor() {
 		}
 		let jsonString = JSON.stringify(headings[0]);
 		if (jsonString) {
-			jsonString = jsonString.replaceAll("'", "\\'");
+			// huggingface.co reads two backslashes in the metadata as one: a backslash in a title is
+			// spelled "\". Then the string literal below escapes its own backslashes, so that
+			// `metadata` is this JSON exactly (a title's `\"` would otherwise lose its backslash).
+			jsonString = jsonString
+				.replaceAll("\\\\", "\\u005c")
+				.replaceAll("\\", "\\\\")
+				.replaceAll("'", "\\'");
 		}
 
 		tree.children.unshift({

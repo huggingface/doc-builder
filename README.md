@@ -229,6 +229,14 @@ Next to the pages, the build writes [llms.txt](https://llmstxt.org) feeds:
 - `llms-full.txt`: the same list followed by the text of every page.
 - `llms-full/<section>.txt`: the text of one top-level section of the table of contents, for when `llms-full.txt` is too big.
 
+An agent's fetch tool returns about 100,000 characters (`LLMS_FETCH_CAP`) and cuts off the rest. For big docs, the build keeps each feed under that limit:
+
+- It splits a section longer than the limit into `llms-full/<section>-<n>.txt` files that each fit. A page longer than the limit gets a file of its own.
+- When `llms-full.txt` would be longer than the limit, it lists those files and the pages each one holds. The text of every page in one file moves to `llms-full/all.txt`.
+- When `llms.txt` would be longer than the limit, its links become relative to the docs' URL, which its header gives. If it's still too long, the descriptions get shorter. A model page's description starts with its tasks, taken from the `<Model>For<Task>` classes it documents. Every page stays listed.
+
+The build also adds each page's description, the first sentence of its first paragraph, to the page's `hf:doc:metadata`. huggingface.co can read it from there for the page's `<meta name="description">`.
+
 ## Doc styling
 
 `doc-builder style` reformats the docstrings of Python files and the code examples of mdx files in place:

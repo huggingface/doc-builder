@@ -15,6 +15,8 @@
 
 import contextlib
 import io
+import json
+import re
 import unittest
 from pathlib import Path
 
@@ -76,9 +78,21 @@ onMount(() => {
     const urlParams = new URLSearchParams(window.location.search);
     fw = urlParams.get("fw") || "pt";
 });
+// the page's metadata (its headings, written by the mdsvex preprocessor) with its description.
+// Svelte doesn't escape ">" in an attribute, and kit/postprocess.js ends the tag at the first ">",
+// so the JSON spells it "\\u003e". huggingface.co reads two backslashes as one, so a backslash is "\\u005c".
+const withDescription = (metadata: string, description: string) => {
+    try {
+        return JSON.stringify({ ...JSON.parse(metadata), description })
+            .replaceAll("\\\\\\\\", "\\\\u005c")
+            .replaceAll(">", "\\\\u003e");
+    } catch {
+        return metadata;
+    }
+};
 </script>
 <svelte:head>
-  <meta name="hf:doc:metadata" content={metadata} >
+  <meta name="hf:doc:metadata" content={withDescription(metadata, "Lorem ipsum dolor sit amet, consectetur adipiscing elit")} >
 </svelte:head>
 
 <!--HF DOCBUILD BODY START-->
@@ -93,6 +107,30 @@ HF_DOC_BODY_END
 
 """
         self.assertEqual(convert_md_to_mdx(md_text, page_info), expected_conversion)
+
+    def test_metadata_has_the_page_description(self):
+        # huggingface.co reads the description for the page's <meta name="description">: plain text, no doc-builder links
+        page_info = {"package_name": "transformers", "version": "main", "language": "en"}
+        md_text = '# ViT\n\n[`ViTModel`] is a "transformer" for {images}. It is old.\n\n[[autodoc]] ViTModel'
+        result = convert_md_to_mdx(md_text, page_info)
+        self.assertIn(
+            '<meta name="hf:doc:metadata" content={withDescription(metadata, '
+            '"ViTModel is a \\"transformer\\" for \\u007bimages\\u007d.")} >',
+            result,
+        )
+        # The kit reads the whole page before Svelte does: `<`, `>`, `$...$` or `\(...\)` in the head would break
+        # the page's build (mdsvex wraps <svelte:head> in a <p>, or KaTeX HTML lands in the string).
+        md_text = "# ViT\n\nIt maps x -> y for n < 3, predicts $x_0$ and \\(y\\) with {#if} `code`. It is old."
+        head = next(line for line in convert_md_to_mdx(md_text, page_info).splitlines() if "hf:doc:metadata" in line)
+        literal = re.search(r"withDescription\(metadata, (\".*\")\)\} >$", head).group(1)
+        self.assertFalse(set("<>${}`") & set(literal), literal)
+        self.assertNotIn("\\\\", literal)
+        self.assertEqual(json.loads(literal), "It maps x -> y for n < 3, predicts $x_0$ and \\(y\\) with {#if} code.")
+        # a page with no prose keeps its metadata as it is
+        result = convert_md_to_mdx("# API\n\n[[autodoc]] ViTModel", page_info)
+        self.assertIn('<meta name="hf:doc:metadata" content={metadata} >', result)
+        # Svelte leaves ">" in an attribute, and kit/postprocess.js ends the tag at the first one
+        self.assertIn('.replaceAll(">", "\\\\u003e")', result)
 
     def test_add_copy_menu_when_existing_float_right_block(self):
         page_info = {"package_name": "transformers", "version": "main", "language": "en"}
