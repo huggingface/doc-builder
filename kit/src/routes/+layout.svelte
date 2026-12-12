@@ -5,11 +5,17 @@
 	import { version } from "$app/environment";
 	import { base } from "$app/paths";
 	import { getHfDocFullPath } from "$lib/hfDocPaths.js";
+	import { copyKatexAsTex } from "$lib/copyKatexAsTex";
 	import type { RawChapter } from "./endpoints/toc/+server";
 	import "../app.css";
 
 	let { data, children } = $props();
 	let toc = $derived((data.toc ?? []) as RawChapter[]);
+
+	onMount(() => {
+		document.addEventListener("copy", copyKatexAsTex);
+		return () => document.removeEventListener("copy", copyKatexAsTex);
+	});
 
 	/**
 	 * Shorthand hf doc links (e.g. /docs/lib/page) should partial-load like
