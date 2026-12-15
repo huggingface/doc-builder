@@ -58,6 +58,10 @@ on:
       python_version:
         type: string
         description: "Python version for the build venv (e.g. '3.11'). Defaults to the runner's system Python."
+      coverage_report:
+        type: boolean
+        default: false
+        description: "Score docstrings, compare them with the default branch's report, and list the gaps this PR adds in the doc comment. Needs `coverage_report` on the main doc build too. It never fails the build."
 
 
 permissions: {}
@@ -221,6 +225,7 @@ jobs:
           PACKAGE: ${{ inputs.package }}
           VERSION_TAG_SUFFIX: ${{ inputs.version_tag_suffix }}
           FAIL_ON_WARNING: ${{ inputs.fail_on_warning }}
+          COVERAGE_REPORT: ${{ inputs.coverage_report }}
         shell: bash
         run: |
           source .venv/bin/activate
@@ -231,6 +236,10 @@ jobs:
           : > "$log_file"
           set -o pipefail
           args="--build_dir ../build_dir --clean --version pr_$PR_NUMBER --html --html_page_cache hf://buckets/hf-doc-build/doc-build-cache $ADDITIONAL_ARGS --repo_owner $REPO_OWNER --repo_name $PACKAGE --version_tag_suffix=$VERSION_TAG_SUFFIX"
+          # The report goes into the artifact, and upload_pr_documentation.yml compares it with the default branch's.
+          if [ "$COVERAGE_REPORT" = true ]; then
+            args="$args --coverage_report ../build_dir/coverage.json"
+          fi
 
           doc-builder build "$PACKAGE_NAME" "../$DOC_FOLDER" $args 2>&1 | tee -a "$log_file"
 
@@ -276,7 +285,7 @@ jobs:
             cd "$PACKAGE"
             git fetch --quiet --depth=2 origin "$(git rev-parse HEAD)"
             if [ "$(git rev-list --no-walk --count --merges HEAD)" != "1" ]; then
-              echo "HEAD is not a PR merge commit, skipping"
+              echo "HEAD is not a PR merge commit, skipping" >&2
               exit 0
             fi
             git diff --name-only --diff-filter=d HEAD^1 HEAD
@@ -296,6 +305,12 @@ jobs:
               echo "$page" >> ./build_dir/changed_pages
             fi
           done < changed_files.txt
+
+          # The coverage diff only looks at objects defined in files this PR changed. With no list (HEAD is not a
+          # merge commit), upload_pr_documentation.yml skips the diff and says so in its log.
+          if [ -f ./build_dir/coverage.json ] && [ -s changed_files.txt ]; then
+            cp changed_files.txt ./build_dir/changed_files
+          fi
 
           echo "Changed pages:"
           cat ./build_dir/changed_pages

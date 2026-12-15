@@ -128,6 +128,51 @@ jobs:
             echo "hub_docs_url=${HUB_BASE_PATH}/${PACKAGE_NAME}/pr_${PR_NUMBER}" >> $GITHUB_OUTPUT
           fi
 
+      # Compare the PR's docstring coverage report (built with `coverage_report: true`) with the default
+      # branch's. The PR report is untrusted. A stdlib script from this workflow's own revision of doc-builder
+      # parses it as JSON and never imports or runs anything from it. These steps never fail the upload.
+      - name: Checkout coverage diff script
+        if: hashFiles('build_dir/coverage.json') != ''
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: doc-builder
+          sparse-checkout: src/doc_builder/coverage_diff.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Downloading the baseline needs the token; reading the PR's report (next step) runs without it.
+      - name: Download docstring coverage baseline
+        if: hashFiles('build_dir/coverage.json') != ''
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.hf_token }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          mkdir -p coverage_base
+          uvx --from huggingface_hub hf sync "hf://buckets/hf-doc-build/doc-coverage/$PACKAGE_NAME" ./coverage_base
+
+      - name: Compute docstring coverage diff
+        if: hashFiles('build_dir/coverage.json') != ''
+        continue-on-error: true
+        env:
+          PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          if [ ! -f coverage_base/coverage.json ]; then
+            echo "No baseline report for $PACKAGE_NAME yet: enable coverage_report on the main doc build."
+            exit 0
+          fi
+          # Without the PR's changed files, every gap merged to main since the baseline would be blamed on this PR.
+          if [ ! -f build_dir/changed_files ]; then
+            echo "The PR build did not list its changed files, skipping the coverage diff."
+            exit 0
+          fi
+          python3 -I doc-builder/src/doc_builder/coverage_diff.py coverage_base/coverage.json build_dir/coverage.json \
+            --changed_files build_dir/changed_files > coverage_message.md
+          cat coverage_message.md
+
       - name: Compose doc comment message
         id: doc-comment
         env:
@@ -164,10 +209,16 @@ jobs:
             fi
           fi
 
+          coverage_message=""
+          if [ -s coverage_message.md ]; then
+            coverage_message=$'\n\n'"$(cat coverage_message.md)"
+          fi
+          rm -f ./build_dir/coverage.json ./build_dir/changed_files
+
           delimiter="EOF_$(openssl rand -hex 8)"
           {
             echo "message<<$delimiter"
-            echo "The docs for this PR live [here](${HUB_DOCS_URL}). All of your documentation changes will be reflected on that endpoint. The docs are available until 30 days after the last update.${warning_message}${pages_message}"
+            echo "The docs for this PR live [here](${HUB_DOCS_URL}). All of your documentation changes will be reflected on that endpoint. The docs are available until 30 days after the last update.${warning_message}${pages_message}${coverage_message}"
             echo "$delimiter"
           } >> $GITHUB_OUTPUT
 
