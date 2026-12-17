@@ -532,7 +532,8 @@ def document_object(
         raise ValueError(
             f"Unable to find {object_name} in {package.__name__}. Make sure the path to that object is correct."
         )
-    if isinstance(obj, property):
+    is_property = isinstance(obj, property)
+    if is_property:
         # Propreties have no __module__ or __name__ attributes, but their getter function does.
         obj = obj.fget
 
@@ -569,6 +570,7 @@ def document_object(
             page=str(page_info.get("path", page_info.get("page", ""))),
             docstring=getattr(obj, "__doc__", None),
             skipped_reason=skipped_reason,
+            is_property=is_property,
         )
 
     try:

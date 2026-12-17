@@ -12,12 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import sys
+import tempfile
+import textwrap
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
+from doc_builder.build_doc import build_doc
 from doc_builder.coverage import (
+    ENTRY_POINT_METHODS,
     CoverageCollector,
+    active_collector,
     coverage_settings,
     evaluate_docstring,
     example_required,
@@ -148,6 +156,25 @@ class CustomError(Exception):
     pass
 
 
+class Record:
+    """
+    A record the server returns.
+
+    Attributes:
+        name (`str`): The name it was created with.
+        url (`str`): Set by the server, not passed to the constructor.
+    """
+
+    def __init__(self, name):
+        self.name = name
+        self.url = f"https://example.com/{name}"
+
+    @property
+    def size(self):
+        """`int`: The length of the name."""
+        return len(self.name)
+
+
 class CoverageTest(unittest.TestCase):
     def test_complete_docstring(self):
         result = evaluate_docstring(complete, "complete", complete.__doc__)
@@ -213,6 +240,32 @@ class CoverageTest(unittest.TestCase):
         result = evaluate_docstring(loader, "loader", loader.__doc__)
         self.assertEqual(result["undocumented_args"], [])
 
+    def test_attributes_set_by_the_object_are_not_unknown(self):
+        # `Attributes:` documents constructor arguments, but also what the object sets itself, such as `url`.
+        result = evaluate_docstring(Record, "Record", Record.__doc__)
+        self.assertEqual(result["undocumented_args"], [])
+        self.assertEqual(result["unknown_args"], [])
+
+    def test_property_needs_no_returns_section(self):
+        getter = Record.size.fget
+        result = evaluate_docstring(getter, "Record.size", getter.__doc__, is_property=True)
+        self.assertEqual(result["checks"], {"summary": True})
+
+    def test_kwargs_header_is_not_a_parameter_list(self):
+        def configure(name, verbose=False):
+            """
+            Configure something.
+
+            Args:
+                name (`str`): The name.
+
+            Kwargs:
+                verbose (`bool`): The page shows this as plain text, not as a parameter.
+            """
+
+        result = evaluate_docstring(configure, "configure", configure.__doc__)
+        self.assertEqual(result["undocumented_args"], ["verbose"])
+
     def test_code_block_after_args_ends_section(self):
         _, sections = parse_sections(Child.__doc__)
         self.assertEqual([line.strip() for line in sections["Args"] if line.strip()], ["y (`int`): New in the child."])
@@ -268,6 +321,18 @@ class CoverageTest(unittest.TestCase):
                 CoverageCollector()
             self.assertIn("entry_points", printed.call_args[0][0])
 
+    def test_config_string_is_one_name_and_invalid_values_are_ignored(self):
+        config = types.SimpleNamespace(docstring_coverage={"base_class_suffixes": "Child", "entry_point_methods": 5})
+        with mock.patch("doc_builder.coverage.get_doc_config", return_value=config):
+            settings = coverage_settings()
+            self.assertEqual(settings["base_class_suffixes"], ("Mixin", "Interface", "Output", "Child"))
+            self.assertEqual(settings["entry_point_methods"], ENTRY_POINT_METHODS)
+            # A string split into characters would exempt every class ending in "d" or "C"...
+            self.assertTrue(example_required(Record, "Record"))
+            with mock.patch("builtins.print") as printed:
+                CoverageCollector()
+            self.assertIn("entry_point_methods", printed.call_args[0][0])
+
     def test_scoring_error_does_not_raise(self):
         collector = CoverageCollector()
         with mock.patch("doc_builder.coverage.evaluate_docstring", side_effect=RuntimeError("boom")):
@@ -279,6 +344,72 @@ class CoverageTest(unittest.TestCase):
 
     def test_source_path_is_relative_to_package_root(self):
         self.assertEqual(source_path(CoverageCollector), "doc_builder/coverage.py")
+
+    def test_build_doc_writes_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            package = tmp / "coverage_wiring_pkg"
+            package.mkdir()
+            (package / "__init__.py").write_text(
+                textwrap.dedent(
+                    '''
+                    class Record:
+                        """
+                        A record.
+
+                        Attributes:
+                            name (`str`): The name.
+                            url (`str`): Set by the server.
+                        """
+
+                        def __init__(self, name):
+                            self.name = name
+
+                        @property
+                        def size(self):
+                            """`int`: The size."""
+                            return 0
+
+
+                    def helper(x):
+                        return x
+                    '''
+                ),
+                encoding="utf-8",
+            )
+            docs = tmp / "docs"
+            docs.mkdir()
+            (docs / "_toctree.yml").write_text(
+                "- sections:\n  - local: index\n    title: Index\n  title: Get started\n", encoding="utf-8"
+            )
+            (docs / "index.md").write_text(
+                "# Index\n\n[[autodoc]] Record\n    - size\n\n[[autodoc]] helper\n", encoding="utf-8"
+            )
+            sys.path.insert(0, str(tmp))
+            try:
+                build_doc(
+                    "coverage_wiring_pkg",
+                    str(docs),
+                    str(tmp / "out"),
+                    is_python_module=True,
+                    coverage_report=tmp / "coverage.json",
+                )
+            finally:
+                sys.path.remove(str(tmp))
+                sys.modules.pop("coverage_wiring_pkg", None)
+            report = json.loads((tmp / "coverage.json").read_text(encoding="utf-8"))
+
+        self.assertIsNone(active_collector())
+        self.assertEqual(report["summary"]["objects"], 3)
+        self.assertEqual(
+            [(g["object"], g["source"], g["missing"]) for g in report["gaps"]],
+            [
+                ("Record", "coverage_wiring_pkg/__init__.py", ["example"]),
+                ("helper", "coverage_wiring_pkg/__init__.py", ["docstring"]),
+            ],
+        )
+        # The property was recorded as one, so it needs no Returns section.
+        self.assertEqual(report["index"]["complete_objects"], ["Record.size"])
 
 
 def _record(name, source="pkg/mod.py", missing=(), undocumented=(), unknown=()):
@@ -350,6 +481,16 @@ class CoverageDiffTest(unittest.TestCase):
         # `Model.forward` is gone from head entirely (deleted, renamed, or no longer on a page).
         head = {"gaps": [_record("Other", source="pkg/other.py", missing=["example"])], "index": {}}
         self.assertEqual(diff_reports(self.base, head)["fixed"], 0)
+
+    def test_deleting_a_docstring_closes_nothing(self):
+        head = {"gaps": [_record("Model.forward", missing=["docstring"])]}
+        diff = diff_reports(self.base, head)
+        self.assertEqual(diff["new_gaps"], [{"object": "Model.forward", "gaps": ["no docstring"]}])
+        self.assertEqual(diff["fixed"], 0)
+
+    def test_name_with_trailing_newline_is_dropped(self):
+        head = {"gaps": [_record("Model\n", missing=["docstring"])]}
+        self.assertEqual(diff_reports(self.base, head)["skipped"], 1)
 
     def test_unsafe_names_are_dropped(self):
         head = {"gaps": [_record("x](https://evil.example) `", missing=["docstring"])]}

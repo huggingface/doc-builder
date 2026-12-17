@@ -24,8 +24,9 @@ import json
 import re
 from pathlib import Path
 
-# Object and argument names as they appear in a report. The comment shows nothing else.
-_re_safe_name = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+# Object and argument names as they appear in a report. The comment shows nothing else. Always used with
+# `fullmatch`: `$` would let a trailing newline through.
+_re_safe_name = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 
 
 _MISSING_TEXT = {
@@ -49,7 +50,7 @@ def _gaps(record):
 def _safe(record):
     names = [record.get("object") or ""]
     names += record.get("undocumented_args", []) + record.get("unknown_args", [])
-    return all(isinstance(n, str) and _re_safe_name.match(n) for n in names)
+    return all(isinstance(n, str) and _re_safe_name.fullmatch(n) for n in names)
 
 
 def _touched(record, changed_files):
@@ -90,7 +91,9 @@ def diff_reports(base, head, changed_files=None):
         added = [] if "docstring" in base_record.get("missing", []) else sorted(head_gaps - base_gaps)
         if added:
             new_gaps.append({"object": record["object"], "gaps": added})
-        fixed += len(base_gaps - head_gaps)
+        # Likewise, deleting a docstring drops its other checks without closing them.
+        if "docstring" not in record.get("missing", []):
+            fixed += len(base_gaps - head_gaps)
 
     # Reports only list objects with gaps. A gap closes when its object is complete in `head`. An object that the PR
     # removed or stopped documenting closed nothing.

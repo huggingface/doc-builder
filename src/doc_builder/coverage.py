@@ -33,9 +33,10 @@ from pathlib import Path
 
 from .utils import get_doc_config
 
-# The argument headers match the ones `convert_rst_to_mdx._re_args` renders as a parameter list, so `Params:` counts.
+# The headers match the ones `convert_rst_to_mdx` renders (`_re_args` as a parameter list, `_re_returns`), so `Params:`
+# counts and `Kwargs:` or `Args :` don't: the page shows those as plain text.
 _re_section = re.compile(
-    r"^(\s*)(Args?|Arguments?|Params?|Parameters?|Attributes?|Kwargs|Returns?|Yields?|Raises|Examples?)\s*:\s*$"
+    r"^(\s*)(Args?|Arguments?|Params?|Parameters?|Attributes?|Returns?|Yields?|Raises?|Examples?):\s*$"
 )
 # The name at the start of an Args entry, either ``name (`type`, *optional*):`` or `name:`. Allows `*args`/`**kwargs`.
 _re_arg_entry = re.compile(r"^\s*\**([A-Za-z_][A-Za-z0-9_]*)\s*(\(|:)")
@@ -48,11 +49,11 @@ _SECTION_ALIASES = {
     "Params": "Args",
     "Parameter": "Args",
     "Parameters": "Args",
-    "Kwargs": "Args",
     "Attribute": "Attributes",
     "Return": "Returns",
     "Yield": "Returns",
     "Yields": "Returns",
+    "Raise": "Raises",
     "Example": "Examples",
 }
 
@@ -197,7 +198,9 @@ _SETTING_DEFAULTS = {
 def coverage_settings():
     """The example policy for the library being built: the defaults plus what its `_config.py` adds."""
     extra = _configured_settings()
-    return {key: tuple(default) + tuple(extra.get(key, ())) for key, default in _SETTING_DEFAULTS.items()}
+    return {
+        key: tuple(default) + (_setting_names(extra.get(key, ())) or ()) for key, default in _SETTING_DEFAULTS.items()
+    }
 
 
 def _configured_settings():
@@ -205,9 +208,27 @@ def _configured_settings():
     return extra if isinstance(extra, dict) else {}
 
 
+def _setting_names(value):
+    """
+    A configured value as a tuple of names, or `None` when it isn't a name or a list of names. A single string is one
+    name: `"Output"` must not become the suffixes `"O"`, `"u"`, ...
+    """
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, (list, tuple, set, frozenset)) and all(isinstance(v, str) for v in value):
+        return tuple(value)
+    return None
+
+
 def unknown_setting_keys():
     """The keys of `docstring_coverage` in `_config.py` that `coverage_settings` ignores, such as a typo."""
     return sorted(set(_configured_settings()) - set(_SETTING_DEFAULTS))
+
+
+def invalid_setting_keys():
+    """The keys of `docstring_coverage` in `_config.py` whose value `coverage_settings` ignores (not a list of names)."""
+    extra = _configured_settings()
+    return sorted(key for key in _SETTING_DEFAULTS if key in extra and _setting_names(extra[key]) is None)
 
 
 def example_required(obj, object_name):
@@ -277,10 +298,18 @@ def _defines_in_package(cls, method_names):
     return False
 
 
-def evaluate_docstring(obj, object_name, docstring):
+def evaluate_docstring(obj, object_name, docstring, is_property=False):
     """
     Score one docstring. Each check that applies is a boolean, named after what the docstring is missing when it
     fails (`docstring`, `summary`, `args`, `returns`, `example`), and `score` is the fraction that pass.
+
+    Args:
+        obj: The class, function, or method being documented. For a property, its getter.
+        object_name (`str`): Its dotted name as written in the `[[autodoc]]` directive.
+        docstring (`str`): The docstring to score.
+        is_property (`bool`, *optional*, defaults to `False`):
+            Whether `obj` is the getter of a property. A property's docstring describes the value itself, so it
+            needs no `Returns:` section.
 
     Returns:
         `dict`: `score`, the `checks` that ran, `undocumented_args` (in the signature, missing from `Args:`), and
@@ -307,16 +336,19 @@ def evaluate_docstring(obj, object_name, docstring):
                 inherited.update(signature_params(base)[0] or [])
         params = [p for p in params if p not in inherited]
     if params:
-        documented = documented_arg_names(sections.get("Args", []))
+        documented_args = documented_arg_names(sections.get("Args", []))
+        documented = set(documented_args)
         if is_class:
             # Dataclasses and configs often document constructor arguments under `Attributes:`.
             documented |= documented_arg_names(sections.get("Attributes", []))
         record["undocumented_args"] = [p for p in params if p not in documented]
         checks["args"] = not record["undocumented_args"]
         if not accepts_kwargs:
-            record["unknown_args"] = sorted(documented - all_params - {"args", "kwargs"})
+            # Only `Args:` lists what the caller passes. `Attributes:` may also list what the object sets itself
+            # (`Discussion.url`), so its names are never unknown.
+            record["unknown_args"] = sorted(documented_args - all_params - {"args", "kwargs"})
 
-    if not is_class and callable(obj) and returns_value(obj):
+    if not is_class and not is_property and callable(obj) and returns_value(obj):
         checks["returns"] = "Returns" in sections
 
     if example_required(obj, object_name):
@@ -347,6 +379,12 @@ class CoverageCollector:
                 f"Warning: ignoring unknown `docstring_coverage` key(s) in _config.py: {unknown}. "
                 f"Supported keys: {sorted(_SETTING_DEFAULTS)}."
             )
+        invalid = invalid_setting_keys()
+        if invalid:
+            print(
+                f"Warning: ignoring `docstring_coverage` key(s) in _config.py whose value is not a list of names: "
+                f"{invalid}."
+            )
 
     def _key(self, object_name):
         return object_name.removeprefix(self.prefix) if self.prefix else object_name
@@ -354,7 +392,7 @@ class CoverageCollector:
     def _record_error(self, name, error):
         self.errors.append({"object": name, "error": f"{type(error).__name__}: {error}"})
 
-    def record_object(self, obj, object_name, page, docstring, skipped_reason=None):
+    def record_object(self, obj, object_name, page, docstring, skipped_reason=None, is_property=False):
         key = self._key(object_name)
         if key in self.objects:
             if page not in self.objects[key]["pages"]:
@@ -365,7 +403,7 @@ class CoverageCollector:
             entry["skipped"] = skipped_reason
         else:
             try:
-                entry.update(evaluate_docstring(obj, object_name, docstring))
+                entry.update(evaluate_docstring(obj, object_name, docstring, is_property=is_property))
             except Exception as error:
                 self._record_error(key, error)
                 entry["skipped"] = "error"

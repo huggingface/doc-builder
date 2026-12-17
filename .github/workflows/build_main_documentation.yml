@@ -291,7 +291,22 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.hf_token }}
           PACKAGE_NAME: ${{ env.package_name }}
+          PACKAGE: ${{ inputs.package }}
         run: |
+          # The build of an older commit can finish after a newer one's. Keep the baseline of the newest commit,
+          # or PRs get blamed for gaps that are already fixed on the default branch.
+          if [ ! -f coverage/coverage.json ]; then
+            echo "The build wrote no coverage report, skipping."
+            exit 0
+          fi
+          built_at=$(git -C "$PACKAGE" log -1 --format=%ct HEAD)
+          mkdir -p coverage_previous
+          if uvx --from huggingface_hub hf sync "hf://buckets/hf-doc-build/doc-coverage/$PACKAGE_NAME" ./coverage_previous \
+            && [ -f coverage_previous/built_at ] && [ "$(cat coverage_previous/built_at)" -gt "$built_at" ]; then
+            echo "The baseline comes from a newer commit than this build's, keeping it."
+            exit 0
+          fi
+          echo "$built_at" > coverage/built_at
           uvx --from huggingface_hub hf sync ./coverage "hf://buckets/hf-doc-build/doc-coverage/$PACKAGE_NAME"
 
       # Translations follow the English build without waiting for the daily run; never fails the build.
