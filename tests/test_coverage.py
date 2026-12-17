@@ -346,7 +346,8 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(source_path(CoverageCollector), "doc_builder/coverage.py")
 
     def test_build_doc_writes_report(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        # The `__` in the directory name checks that only paths inside the docs are reserved for Svelte.
+        with tempfile.TemporaryDirectory(prefix="coverage__") as tmp:
             tmp = Path(tmp)
             package = tmp / "coverage_wiring_pkg"
             package.mkdir()

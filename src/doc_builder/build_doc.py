@@ -246,8 +246,9 @@ def build_mdx_files(package, doc_folder, output_dir, page_info, version_tag_suff
                     writer.write(content)
                 # Make sure we clean up for next page.
                 del page_info["page"]
-            elif file.is_file() and "__" not in str(file):
-                # __ is a reserved svelte file/folder prefix
+            elif file.is_file() and "__" not in file.relative_to(doc_folder).as_posix():
+                # __ is a reserved svelte file/folder prefix. Only the path inside the docs counts: a checkout or
+                # temporary directory named `a__b` must not stop `_toctree.yml` from being copied.
                 dest_file = output_dir / (file.relative_to(doc_folder))
                 os.makedirs(dest_file.parent, exist_ok=True)
                 shutil.copy(file, dest_file)
