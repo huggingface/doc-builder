@@ -71,6 +71,9 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-22.04
+    concurrency:
+      group: build-main-docs-${{ inputs.package }}-${{ github.ref }}
+      cancel-in-progress: false
     defaults:
       run:
         shell: bash
@@ -281,6 +284,10 @@ jobs:
         run: |
           cd build_dir
           uvx --from huggingface_hub hf sync "./$PACKAGE_NAME" "hf://buckets/hf-doc-build/doc/$PACKAGE_NAME"
+          for folder in "$PACKAGE_NAME"/*/*/; do
+            folder=${folder%/}
+            uvx --from huggingface_hub hf sync "./$folder" "hf://buckets/hf-doc-build/doc/$folder" --delete --exclude "_app/"
+          done
           cd ..
 
       # The default branch's report is the baseline PR builds compare against (see upload_pr_documentation.yml).
