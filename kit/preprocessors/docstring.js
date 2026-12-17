@@ -46,6 +46,48 @@ const REGEX_CHANGED =
 	/<(Added|Changed|Deprecated) version="([0-9.v]+)" ?\/?>((((?!<(Added|Changed|Deprecated) version="([0-9.v]+)"\/?>).)*)<\/(Added|Changed|Deprecated)>)?/gms;
 
 /**
+ * Renders a markdown parameter list fragment (for both default parameters and parameter groups)
+ * into structured parameter entries, converting `<Tip>`, `<Added>`, `<Changed>`, and `<Deprecated>`
+ * components inside parameter descriptions.
+ * @param {string} paramsContent
+ * @param {string} filename
+ * @param {string} anchor
+ */
+async function renderParamsDescription(paramsContent, filename, anchor) {
+	// escape }} by adding void character `&zwnj;` in between
+	paramsContent = paramsContent.replace(/}}/g, "}&zwnj;}");
+	let { code } = await markupFragment(paramsContent, filename);
+	// render <Tip> components that are inside parameter descriptions
+	code = code.replace(REGEX_TIP, (_tip, isWarning, tipContent) => {
+		const color = isWarning ? "orange" : "green";
+		return `<div
+						class="course-tip ${
+							color === "orange" ? "course-tip-orange" : ""
+						} bg-gradient-to-br dark:bg-gradient-to-r before:border-${color}-500 dark:before:border-${color}-800 from-${color}-50 dark:from-gray-900 to-white dark:to-gray-950 border border-${color}-50 text-${color}-700 dark:text-gray-400"
+					>
+						${tipContent}
+					</div>`;
+	});
+	// render <Added>, <Changed>, <Deprecated> components that are inside parameter descriptions
+	code = code.replace(REGEX_CHANGED, (_changed, componentType, version, __, descriptionContent) => {
+		const color = /Added|Changed/.test(componentType) ? "green" : "orange";
+		if (!descriptionContent) {
+			descriptionContent = "";
+		}
+		return `<div
+						class="course-tip ${
+							color === "orange" ? "course-tip-orange" : ""
+						} bg-gradient-to-br dark:bg-gradient-to-r before:border-${color}-500 dark:before:border-${color}-800 from-${color}-50 dark:from-gray-900 to-white dark:to-gray-950 border border-${color}-50 text-${color}-700 dark:text-gray-400"
+					>
+						<p class="font-medium">${componentType} in ${version}</p>
+						${descriptionContent}
+					</div>`;
+	});
+
+	return parseRenderedParamsList(code, anchor);
+}
+
+/**
  * Python (doc_builder/autodoc.py) emits the `<Docstring ...metadata props...>` component
  * directly; its body carries the markdown-bearing sections (parameter descriptions,
  * return/yield/raise types & descriptions), which must be rendered with the same mdsvex
@@ -67,41 +109,8 @@ export const docstringPreprocess = {
 			let svelteComponent = `<Docstring${metadataAttrs} `;
 
 			if (body.match(REGEX_PARAMSDESC)) {
-				let paramsContent = body.match(REGEX_PARAMSDESC)[1];
-				// escape }} by adding void character `&zwnj;` in between
-				paramsContent = paramsContent.replace(/}}/g, "}&zwnj;}");
-				let { code } = await markupFragment(paramsContent, filename);
-				// render <Tip> components that are inside parameter descriptions
-				code = code.replace(REGEX_TIP, (_tip, isWarning, tipContent) => {
-					const color = isWarning ? "orange" : "green";
-					return `<div
-						class="course-tip ${
-							color === "orange" ? "course-tip-orange" : ""
-						} bg-gradient-to-br dark:bg-gradient-to-r before:border-${color}-500 dark:before:border-${color}-800 from-${color}-50 dark:from-gray-900 to-white dark:to-gray-950 border border-${color}-50 text-${color}-700 dark:text-gray-400"
-					>
-						${tipContent}
-					</div>`;
-				});
-				// render <Added>, <Changed>, <Deprecated> components that are inside parameter descriptions
-				code = code.replace(
-					REGEX_CHANGED,
-					(_changed, componentType, version, __, descriptionContent) => {
-						const color = /Added|Changed/.test(componentType) ? "green" : "orange";
-						if (!descriptionContent) {
-							descriptionContent = "";
-						}
-						return `<div
-						class="course-tip ${
-							color === "orange" ? "course-tip-orange" : ""
-						} bg-gradient-to-br dark:bg-gradient-to-r before:border-${color}-500 dark:before:border-${color}-800 from-${color}-50 dark:from-gray-900 to-white dark:to-gray-950 border border-${color}-50 text-${color}-700 dark:text-gray-400"
-					>
-						<p class="font-medium">${componentType} in ${version}</p>
-						${descriptionContent}
-					</div>`;
-					}
-				);
-
-				const result = parseRenderedParamsList(code, anchor);
+				const paramsContent = body.match(REGEX_PARAMSDESC)[1];
+				const result = await renderParamsDescription(paramsContent, filename, anchor);
 				if (result) {
 					svelteComponent += ` parametersDescription={${JSON.stringify(result)}} `;
 				}
@@ -147,10 +156,10 @@ export const docstringPreprocess = {
 			for (const [, groupBody] of body.matchAll(REGEX_PARAMSGROUP)) {
 				const title = groupBody.match(REGEX_PARAMSGROUP_TITLE)[1];
 				const groupContent = groupBody.match(REGEX_PARAMSGROUP_DESC)[1];
-				const { code } = await markupFragment(groupContent, filename);
 				parameterGroups.push({
 					title,
-					parametersDescription: parseRenderedParamsList(code, anchor) ?? [],
+					parametersDescription:
+						(await renderParamsDescription(groupContent, filename, anchor)) ?? [],
 				});
 			}
 			if (parameterGroups.length) {
