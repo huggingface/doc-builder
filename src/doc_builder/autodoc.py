@@ -22,6 +22,7 @@ from functools import lru_cache
 
 from .convert_md_to_mdx import convert_md_docstring_to_mdx
 from .convert_rst_to_mdx import convert_rst_docstring_to_mdx, find_indent, is_empty_line
+from .coverage import active_collector
 from .external import HUGGINFACE_LIBS, get_external_object_link
 
 
@@ -531,7 +532,8 @@ def document_object(
         raise ValueError(
             f"Unable to find {object_name} in {package.__name__}. Make sure the path to that object is correct."
         )
-    if isinstance(obj, property):
+    is_property = isinstance(obj, property)
+    if is_property:
         # Propreties have no __module__ or __name__ attributes, but their getter function does.
         obj = obj.fget
 
@@ -547,15 +549,29 @@ def document_object(
     signature_name = prefix + name
     signature = format_signature(obj)
     check = None
+    skipped_reason = None
     if getattr(obj, "__doc__", None) is not None and len(obj.__doc__) > 0:
         object_doc = obj.__doc__
         if is_dataclass_autodoc(obj):
             object_doc = ""
+            skipped_reason = "dataclass"
         elif is_rst_docstring(object_doc):
             object_doc = convert_rst_docstring_to_mdx(obj.__doc__, page_info)
+            skipped_reason = "rst"
         else:
             check = quality_check_docstring(object_doc, object_name=object_name)
             object_doc = convert_md_docstring_to_mdx(obj.__doc__, page_info)
+
+    collector = active_collector()
+    if collector is not None:
+        collector.record_object(
+            obj,
+            object_name,
+            page=str(page_info.get("path", page_info.get("page", ""))),
+            docstring=getattr(obj, "__doc__", None),
+            skipped_reason=skipped_reason,
+            is_property=is_property,
+        )
 
     try:
         source_link = get_source_link(obj, page_info, version_tag_suffix)

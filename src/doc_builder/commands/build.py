@@ -218,6 +218,7 @@ def build_command(args):
         repo_owner=args.repo_owner,
         repo_name=args.repo_name,
         emit_warning=args.emit_warning,
+        coverage_report=args.coverage_report,
     )
 
     # dev build should not update _versions.yml
@@ -369,6 +370,13 @@ def build_command_parser(subparsers=None):
         "--emit-warning",
         action="store_true",
         help="Emit conversion warnings, such as bare asserts in runnable markdown code blocks.",
+    )
+    parser.add_argument(
+        "--coverage_report",
+        type=str,
+        default=None,
+        help="Write a JSON report scoring the docstring completeness of every autodoc'd object. It never fails the "
+        "build.",
     )
     parser.add_argument(
         "--html_page_cache",

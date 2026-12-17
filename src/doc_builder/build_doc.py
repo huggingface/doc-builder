@@ -27,6 +27,7 @@ from .autodoc import autodoc_svelte, find_object_in_package, get_source_path, re
 from .convert_md_to_mdx import FLOATED_MENU_STYLE, convert_md_to_mdx
 from .convert_rst_to_mdx import convert_rst_to_mdx, find_indent, is_empty_line
 from .convert_to_notebook import generate_notebooks_from_file
+from .coverage import start_collecting, stop_collecting
 from .utils import get_doc_config, read_doc_config
 
 _re_autodoc = re.compile(r"^\s*\[\[autodoc\]\]\s+(\S+)\s*$")
@@ -245,8 +246,9 @@ def build_mdx_files(package, doc_folder, output_dir, page_info, version_tag_suff
                     writer.write(content)
                 # Make sure we clean up for next page.
                 del page_info["page"]
-            elif file.is_file() and "__" not in str(file):
-                # __ is a reserved svelte file/folder prefix
+            elif file.is_file() and "__" not in file.relative_to(doc_folder).as_posix():
+                # __ is a reserved svelte file/folder prefix. Only the path inside the docs counts: a checkout or
+                # temporary directory named `a__b` must not stop `_toctree.yml` from being copied.
                 dest_file = output_dir / (file.relative_to(doc_folder))
                 os.makedirs(dest_file.parent, exist_ok=True)
                 shutil.copy(file, dest_file)
@@ -346,6 +348,7 @@ def build_doc(
     repo_owner="huggingface",
     repo_name=None,
     emit_warning=False,
+    coverage_report=None,
 ):
     """
     Build the documentation of a package.
@@ -378,6 +381,9 @@ def build_doc(
         emit_warning (`bool`, *optional*, defaults to `False`):
             Whether to emit documentation conversion warnings such as bare
             ``assert`` in runnable code blocks.
+        coverage_report (`str` or `os.PathLike`, *optional*):
+            If provided, score the docstring of every autodoc'd object and write the results to this JSON file.
+            The report never fails the build.
     """
     page_info = {
         "version": version,
@@ -394,9 +400,23 @@ def build_doc(
     read_doc_config(doc_folder)
 
     package = importlib.import_module(package_name) if is_python_module else None
-    anchors_mapping, source_files_mapping = build_mdx_files(
-        package, doc_folder, output_dir, page_info, version_tag_suffix=version_tag_suffix
-    )
+    if coverage_report is not None:
+        start_collecting(package_name)
+    try:
+        anchors_mapping, source_files_mapping = build_mdx_files(
+            package, doc_folder, output_dir, page_info, version_tag_suffix=version_tag_suffix
+        )
+    finally:
+        collector = stop_collecting()
+    if coverage_report is not None:
+        # The report is informational, so failing to write it must not fail the docs build.
+        try:
+            report_path = collector.write(coverage_report)
+            print(f"Docstring coverage report written to {report_path}")
+            if collector.errors:
+                print(f"Warning: {len(collector.errors)} object(s) could not be scored; see `errors` in the report.")
+        except Exception as error:
+            print(f"Warning: could not write the docstring coverage report: {type(error).__name__}: {error}")
     if not watch_mode:
         sphinx_refs = check_toc_integrity(doc_folder, output_dir)
         sphinx_refs.extend(convert_anchors_mapping_to_sphinx_format(anchors_mapping, package))

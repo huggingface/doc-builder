@@ -18,6 +18,7 @@ from argparse import ArgumentParser
 from doc_builder.commands.build import build_command_parser
 from doc_builder.commands.check_links import check_links_command_parser
 from doc_builder.commands.convert_doc_file import convert_command_parser
+from doc_builder.commands.coverage_diff import coverage_diff_command_parser
 from doc_builder.commands.embeddings import embeddings_command_parser
 from doc_builder.commands.light_install import light_install_command_parser
 from doc_builder.commands.notebook_to_mdx import notebook_to_mdx_command_parser
@@ -35,6 +36,7 @@ def main():
     convert_command_parser(subparsers=subparsers)
     build_command_parser(subparsers=subparsers)
     check_links_command_parser(subparsers=subparsers)
+    coverage_diff_command_parser(subparsers=subparsers)
     embeddings_command_parser(subparsers=subparsers)
     light_install_command_parser(subparsers=subparsers)
     notebook_to_mdx_command_parser(subparsers=subparsers)

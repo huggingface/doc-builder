@@ -50,6 +50,10 @@ on:
       python_version:
         type: string
         description: "Python version for the build venv (e.g. '3.11'). Defaults to the runner's system Python."
+      coverage_report:
+        type: boolean
+        default: false
+        description: "Score the docstring of every documented object. On the default branch, the report is the baseline that PR builds with `coverage_report` compare against."
     secrets:
       hf_token:
         required: true
@@ -243,6 +247,7 @@ jobs:
           VERSION_TAG_SUFFIX: ${{ inputs.version_tag_suffix }}
           NOTEBOOK_FOLDER: ${{ inputs.notebook_folder }}
           ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          COVERAGE_REPORT: ${{ inputs.coverage_report }}
         run: |
           source .venv/bin/activate
           echo "doc_folder has been set to $DOC_FOLDER"
@@ -252,6 +257,10 @@ jobs:
           if [ ! -z "$NOTEBOOK_FOLDER" ];
           then
             args="$args --notebook_dir ../notebook_dir"
+          fi
+
+          if [ "$COVERAGE_REPORT" = true ]; then
+            args="$args --coverage_report ../coverage/coverage.json"
           fi
 
           doc-builder build "$PACKAGE_NAME" "../$DOC_FOLDER" $args
@@ -273,6 +282,32 @@ jobs:
           cd build_dir
           uvx --from huggingface_hub hf sync "./$PACKAGE_NAME" "hf://buckets/hf-doc-build/doc/$PACKAGE_NAME"
           cd ..
+
+      # The default branch's report is the baseline PR builds compare against (see upload_pr_documentation.yml).
+      # Only this trusted build writes it. This step never fails the build.
+      - name: Upload docstring coverage baseline
+        if: inputs.coverage_report && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.hf_token }}
+          PACKAGE_NAME: ${{ env.package_name }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          # The build of an older commit can finish after a newer one's. Keep the baseline of the newest commit,
+          # or PRs get blamed for gaps that are already fixed on the default branch.
+          if [ ! -f coverage/coverage.json ]; then
+            echo "The build wrote no coverage report, skipping."
+            exit 0
+          fi
+          built_at=$(git -C "$PACKAGE" log -1 --format=%ct HEAD)
+          mkdir -p coverage_previous
+          if uvx --from huggingface_hub hf sync "hf://buckets/hf-doc-build/doc-coverage/$PACKAGE_NAME" ./coverage_previous \
+            && [ -f coverage_previous/built_at ] && [ "$(cat coverage_previous/built_at)" -gt "$built_at" ]; then
+            echo "The baseline comes from a newer commit than this build's, keeping it."
+            exit 0
+          fi
+          echo "$built_at" > coverage/built_at
+          uvx --from huggingface_hub hf sync ./coverage "hf://buckets/hf-doc-build/doc-coverage/$PACKAGE_NAME"
 
       # Translations follow the English build without waiting for the daily run; never fails the build.
       - name: Trigger translation
