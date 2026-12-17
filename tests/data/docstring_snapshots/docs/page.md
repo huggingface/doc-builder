@@ -17,3 +17,5 @@
 [[autodoc]] legacy_function
 
 [[autodoc]] mix_embeddings
+
+[[autodoc]] configure_steps
