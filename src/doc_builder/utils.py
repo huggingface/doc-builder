@@ -251,22 +251,54 @@ def docs_base_url(package_name, version=None, language=None, is_python_module=Tr
 HF_MCP_URL = "https://huggingface.co/mcp"
 # Anchored on the header's own words, so that a page's own opening quote is never taken for it,
 # and a long first line can't make the search backtrack (the same regex is in CopyLLMTxtMenu.svelte).
-_MARKDOWN_POINTER_RE = re.compile(r"\A> Agents: [^\n]*? Fetch (\S+)/llms\.txt\b[^\n]*\n\n")
+# A release's header also names its version and where the latest docs are (see `markdown_pointer`).
+_MARKDOWN_POINTER_RE = re.compile(
+    r"\A> Agents: (?:this page is for (\S+) (\S+), which may not be the latest version\."
+    r" The latest docs are at (\S+), with the same page paths\. )?"
+    r"[^\n]*? Fetch (\S+)/llms\.txt\b[^\n]*\n\n"
+)
 
 
-def markdown_pointer(base_url):
+def markdown_pointer(base_url, release=None):
     """
     Return the agent header for the Markdown pages served under `base_url`.
 
     Agents read this line before every page, so keep it short. It must start with `> Agents: `, keep
     `Fetch <base_url>/llms.txt` on the first line, and end with a blank line: `_MARKDOWN_POINTER_RE`
     (and its copy in kit/src/lib/CopyLLMTxtMenu.svelte) looks for these.
+
+    `release` is `(package name, version, latest docs URL)` for the pages of a release (e.g. `v5.0.0`).
+    The header then names the page's version and links to the latest docs. Without it, an agent that
+    lands on an old release's page can't tell that the page is outdated.
     """
+    note = "page URLs you remember may be outdated."
+    if release is not None:
+        package_name, version, latest_url = release
+        note = (
+            f"this page is for {package_name} {version}, which may not be the latest version."
+            f" The latest docs are at {latest_url}, with the same page paths. Page URLs you remember may be outdated."
+        )
     return (
-        f"> Agents: page URLs you remember may be outdated. Fetch {base_url}/llms.txt to find the right page first,"
+        f"> Agents: {note} Fetch {base_url}/llms.txt to find the right page first,"
         f" and add `.md` to a page's path (before any `#`) to get Markdown instead of HTML."
         f" To search these docs, use the Hugging Face MCP server: {HF_MCP_URL}\n\n"
     )
+
+
+def build_markdown_pointer(package_name, version, language=None, is_python_module=True, default_version="main"):
+    """
+    Return the agent header for the Markdown pages of one build (see `markdown_pointer`).
+
+    huggingface.co serves each release of a Python library under its version, for example
+    `/docs/transformers/v5.0.0`. The header of a release also links to the latest docs, which are at
+    the same URL without the version. Any version is a release except `main`, `master` and
+    `default_version`, the repo's default branch (see `get_default_branch_name`).
+    """
+    base_url = docs_base_url(package_name, version, language, is_python_module)
+    release = None
+    if is_python_module and version is not None and version not in ("main", "master", default_version):
+        release = (package_name.strip(), version, docs_base_url(package_name, None, language, is_python_module))
+    return markdown_pointer(base_url, release)
 
 
 def split_markdown_pointer(markdown):
@@ -286,7 +318,11 @@ def localize_markdown_pointer(pointer, language):
     The translated pages live under `<base>/<language>`, so the header's links point there.
     """
     match = _MARKDOWN_POINTER_RE.match(pointer)
-    return markdown_pointer(f"{match.group(1)}/{language}") if match else pointer
+    if not match:
+        return pointer
+    package_name, version, latest_url, base_url = match.groups()
+    release = (package_name, version, f"{latest_url}/{language}") if version else None
+    return markdown_pointer(f"{base_url}/{language}", release)
 
 
 def write_markdown_pages(output_dir, markdown_items, pointer):

@@ -25,10 +25,9 @@ from doc_builder.commands.build import check_node_is_available, docs_node_env, r
 from doc_builder.commands.convert_doc_file import find_root_git
 from doc_builder.mock_imports import get_registry_mock_deps, mock_deps
 from doc_builder.utils import (
-    docs_base_url,
+    build_markdown_pointer,
     is_watchdog_available,
     locate_kit_folder,
-    markdown_pointer,
     markdownify_file_route,
     read_doc_config,
     sveltify_file_route,
@@ -115,7 +114,7 @@ if is_watchdog_available():
 
 def markdown_pointer_for(args):
     """Return the agent header that `doc-builder build` would add for these arguments."""
-    return markdown_pointer(docs_base_url(args.library_name, args.version, args.language, not args.not_python_module))
+    return build_markdown_pointer(args.library_name, args.version, args.language, not args.not_python_module)
 
 
 def start_watcher(path, event_handler):
