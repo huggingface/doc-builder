@@ -22,6 +22,7 @@ import yaml
 
 from doc_builder.translate_docs import llms_pages
 from doc_builder.utils import (
+    build_markdown_pointer,
     docs_base_url,
     localize_markdown_pointer,
     markdown_meta_description,
@@ -394,6 +395,8 @@ class MarkdownPointerTester(unittest.TestCase):
         page = "# Title\n\nBody.\n"
         self.assertEqual(js_regex.sub("", markdown_pointer(BASE) + page, count=1), page)
         self.assertEqual(js_regex.sub("", markdown_pointer(f"{BASE}/ja") + page, count=1), page)
+        release = build_markdown_pointer("transformers", "v5.0.0", "ja")
+        self.assertEqual(js_regex.sub("", release + page, count=1), page)
         quote = "> Fetch https://example.com/llms.txt for the index.\n\n" + page
         self.assertEqual(js_regex.sub("", quote, count=1), quote)
 
@@ -421,6 +424,35 @@ class MarkdownPointerTester(unittest.TestCase):
     def test_localize(self):
         self.assertEqual(localize_markdown_pointer(markdown_pointer(BASE), "ja"), markdown_pointer(f"{BASE}/ja"))
         self.assertEqual(localize_markdown_pointer("", "ja"), "")
+
+    def test_release_pointer_names_its_version_and_the_latest_docs(self):
+        pointer = build_markdown_pointer("transformers", "v5.0.0", "en")
+        self.assertTrue(pointer.startswith("> Agents: this page is for transformers v5.0.0,"))
+        self.assertIn(
+            "The latest docs are at https://huggingface.co/docs/transformers, with the same page paths.", pointer
+        )
+        self.assertIn("Fetch https://huggingface.co/docs/transformers/v5.0.0/llms.txt", pointer)
+        page = "# FSDP\n"
+        self.assertEqual(split_markdown_pointer(pointer + page), (pointer, page))
+        # A translated page keeps the version note, and both of its links point to the translation.
+        self.assertEqual(
+            localize_markdown_pointer(pointer, "ja"), build_markdown_pointer("transformers", "v5.0.0", "ja")
+        )
+        localized = localize_markdown_pointer(pointer, "ja")
+        self.assertIn("The latest docs are at https://huggingface.co/docs/transformers/ja, with", localized)
+        self.assertIn("Fetch https://huggingface.co/docs/transformers/v5.0.0/ja/llms.txt", localized)
+
+    def test_main_and_non_module_pointers_have_no_version_note(self):
+        self.assertEqual(build_markdown_pointer("lerobot", "main"), markdown_pointer(BASE))
+        # A repo whose default branch isn't `main` builds its dev docs under that branch's name
+        self.assertEqual(
+            build_markdown_pointer("lerobot", "develop", default_version="develop"),
+            markdown_pointer("https://huggingface.co/docs/lerobot/develop"),
+        )
+        self.assertEqual(
+            build_markdown_pointer("hub", "v1.0.0", is_python_module=False),
+            markdown_pointer("https://huggingface.co/docs/hub"),
+        )
 
 
 if __name__ == "__main__":
