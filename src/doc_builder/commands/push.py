@@ -15,7 +15,6 @@
 import argparse
 import logging
 import shutil
-import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
@@ -30,6 +29,36 @@ def create_zip_name(library_name, version, with_ext=True):
     if with_ext:
         file_name += ".zip"
     return file_name
+
+
+def create_doc_archive(root: Path, destination: Path):
+    """Package identical docs identically, even after a rebuild in another directory."""
+    # The destination lives under root. Never include it, even on a second push (#348).
+    # Finish the archive outside the input tree before replacing a previous build.
+    with tempfile.TemporaryDirectory(dir=root.parent) as temp:
+        archive = Path(temp) / "docs.zip"
+        with zipfile.ZipFile(archive, "w") as output:
+            for path in [root, *sorted(root.rglob("*"), key=lambda p: p.as_posix())]:
+                if path == destination:
+                    continue
+                # ZipInfo defaults to the earliest ZIP date. Do not record local mtimes,
+                # platform-specific extra fields or the build machine's umask.
+                name = (path.relative_to(root.parent) if root.is_absolute() else path).as_posix()
+                if path.is_dir():
+                    info = zipfile.ZipInfo(name + "/")
+                    info.create_system = 3
+                    info.external_attr = (0o40755 << 16) | 0x10
+                    output.writestr(info, b"")
+                else:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    stat = path.stat()
+                    info.external_attr = (0o100755 if stat.st_mode & 0o111 else 0o100644) << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.file_size = stat.st_size
+                    with path.open("rb") as source, output.open(info, "w") as member:
+                        shutil.copyfileobj(source, member)
+        archive.replace(destination)
 
 
 def merge_with_existing_docs(api, doc_build_repo_id, zip_file_path, path_docs_built, library_name, doc_version_folder):
@@ -149,10 +178,7 @@ def push_command_add(args):
         doc_version_folder=doc_version_folder,
     )
 
-    # eg create ./transformers/v4.0.zip with '/transformers/v4.0/*' file architecture inside
-    # Use subprocess.run instead of shutil.make_archive to avoid corrupted files, see https://github.com/huggingface/doc-builder/issues/348
-    print(f"Running zip command: zip -r {zip_file_path} {path_docs_built}")
-    subprocess.run(["zip", "-r", zip_file_path, path_docs_built], check=True)
+    create_doc_archive(path_docs_built, Path(zip_file_path))
 
     time_start = time()
 
