@@ -25,11 +25,10 @@ from doc_builder import build_doc, update_versions_file
 from doc_builder.build_cache import PageCache, hash_kit_tree, page_cache_key, read_build_id, write_page_builds
 from doc_builder.mock_imports import get_registry_mock_deps, mock_deps
 from doc_builder.utils import (
-    docs_base_url,
+    build_markdown_pointer,
     get_default_branch_name,
     get_doc_config,
     locate_kit_folder,
-    markdown_pointer,
     markdownify_file_route,
     read_doc_config,
     sveltify_file_route,
@@ -302,8 +301,8 @@ def build_command(args):
             # PR previews get none: they're served from another host than the URLs in the header.
             pointer = ""
             if "pr_" not in version:
-                pointer = markdown_pointer(
-                    docs_base_url(args.library_name, version, args.language, not args.not_python_module)
+                pointer = build_markdown_pointer(
+                    args.library_name, version, args.language, not args.not_python_module, default_version
                 )
             write_markdown_pages(output_path, markdown_exports, pointer)
             write_llms_feeds(
