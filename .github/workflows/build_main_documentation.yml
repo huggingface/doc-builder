@@ -54,6 +54,10 @@ on:
         type: boolean
         default: false
         description: "Score the docstring of every documented object. On the default branch, the report is the baseline that PR builds with `coverage_report` compare against."
+      delete_removed_pages:
+        type: boolean
+        default: true
+        description: "Delete the published pages that are no longer in the docs. Set it to false when another repo publishes to the same docs: each build would delete the other repo's pages."
     secrets:
       hf_token:
         required: true
@@ -71,6 +75,12 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-22.04
+    # Builds of the same docs run one at a time, so that an older build can't finish after a newer one.
+    # `queue: max` keeps every waiting build: they can be for different versions (e.g. a release, then main).
+    concurrency:
+      group: build-main-docs-${{ inputs.package_name || inputs.package }}-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     defaults:
       run:
         shell: bash
@@ -278,9 +288,35 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.hf_token }}
           PACKAGE_NAME: ${{ env.package_name }}
+          PACKAGE: ${{ inputs.package }}
+          DELETE_REMOVED_PAGES: ${{ inputs.delete_removed_pages }}
+          ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
+          # `main` is also written by builds of other branches (dev versions) and by re-runs of old builds. Those
+          # don't have the newest pages, so only a build of the default branch's latest commit deletes from it.
+          built=$(git -C "$PACKAGE" rev-parse HEAD)
+          latest=$(git -C "$PACKAGE" ls-remote origin HEAD | cut -f1) || latest=""
+          is_latest=false
+          if [ "$ON_DEFAULT_BRANCH" = true ] && [ "$built" = "$latest" ]; then
+            is_latest=true
+          fi
+
           cd build_dir
           uvx --from huggingface_hub hf sync "./$PACKAGE_NAME" "hf://buckets/hf-doc-build/doc/$PACKAGE_NAME"
+
+          # Delete the pages that are no longer in the docs. `_app/` stays: cached pages and other versions use its
+          # older assets.
+          if [ "$DELETE_REMOVED_PAGES" = true ]; then
+            for folder in "$PACKAGE_NAME"/*/*/; do
+              folder=${folder%/}
+              version=${folder#"$PACKAGE_NAME"/}
+              if [[ ! "$version" =~ ^v[0-9] ]] && [ "$is_latest" = false ]; then
+                echo "Not a build of the default branch's latest commit: keeping the removed pages of $folder."
+                continue
+              fi
+              uvx --from huggingface_hub hf sync "./$folder" "hf://buckets/hf-doc-build/doc/$folder" --delete --exclude "_app/"
+            done
+          fi
           cd ..
 
       # The default branch's report is the baseline PR builds compare against (see upload_pr_documentation.yml).
