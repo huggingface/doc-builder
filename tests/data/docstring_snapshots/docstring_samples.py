@@ -221,3 +221,23 @@ def mix_embeddings(source, delta, gate_value=0.25, delta_type="r"):
     Returns:
         `torch.Tensor`: The mixed embedding :math:`z_t`.
     """
+
+
+def configure_steps(num_steps=10, rloo_k=None):
+    """
+    Configures generation steps.
+
+    Args:
+        num_steps (`int`, *optional*, defaults to `10`):
+            Number of generation steps.
+
+        > Deprecated parameters
+
+        rloo_k (`int`, *optional*):
+
+            <Deprecated version="0.22.0">
+
+            This parameter is deprecated and will be removed in version 0.25.0. Use `num_generations` instead.
+
+            </Deprecated>
+    """
