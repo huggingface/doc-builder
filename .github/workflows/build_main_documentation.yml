@@ -109,6 +109,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        id: checkout_package
         with:
           repository: '${{ inputs.repo_owner }}/${{ inputs.package }}'
           path: ${{ inputs.package }}
@@ -257,6 +258,7 @@ jobs:
           VERSION_TAG_SUFFIX: ${{ inputs.version_tag_suffix }}
           NOTEBOOK_FOLDER: ${{ inputs.notebook_folder }}
           ON_DEFAULT_BRANCH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          CHECKED_OUT_COMMIT: ${{ steps.checkout_package.outputs.commit }}
           COVERAGE_REPORT: ${{ inputs.coverage_report }}
         run: |
           source .venv/bin/activate
@@ -276,8 +278,10 @@ jobs:
           doc-builder build "$PACKAGE_NAME" "../$DOC_FOLDER" $args
 
           # The version comes from the package, so a default branch that declares a release
-          # (e.g. bumped at release time) only built that release: build main from it too.
+          # (e.g. bumped at release time) only built that release: build main from it too. Not when the
+          # pre-command checked out another commit, e.g. an old tag to build the docs of that version again.
           if [ "$ON_DEFAULT_BRANCH" = true ] && [[ ! "$ADDITIONAL_ARGS" =~ --version[=\ ] ]] \
+            && [ "$(git -C "../$PACKAGE" rev-parse HEAD)" = "$CHECKED_OUT_COMMIT" ] \
             && ! ls "../build_dir/$PACKAGE_NAME" | grep -qvE '^(v[0-9].*|_versions\.yml)$'; then
             doc-builder build "$PACKAGE_NAME" "../$DOC_FOLDER" $args --version main
           fi
