@@ -428,9 +428,8 @@ class MarkdownPointerTester(unittest.TestCase):
     def test_release_pointer_names_its_version_and_the_latest_docs(self):
         pointer = build_markdown_pointer("transformers", "v5.0.0", "en")
         self.assertTrue(pointer.startswith("> Agents: this page is for transformers v5.0.0,"))
-        self.assertIn(
-            "The latest docs are at https://huggingface.co/docs/transformers, with the same page paths.", pointer
-        )
+        # Later releases rename and remove pages, so the header links to the latest index and promises no page path.
+        self.assertIn("For the latest docs, start at https://huggingface.co/docs/transformers/llms.txt (", pointer)
         self.assertIn("Fetch https://huggingface.co/docs/transformers/v5.0.0/llms.txt", pointer)
         page = "# FSDP\n"
         self.assertEqual(split_markdown_pointer(pointer + page), (pointer, page))
@@ -439,7 +438,7 @@ class MarkdownPointerTester(unittest.TestCase):
             localize_markdown_pointer(pointer, "ja"), build_markdown_pointer("transformers", "v5.0.0", "ja")
         )
         localized = localize_markdown_pointer(pointer, "ja")
-        self.assertIn("The latest docs are at https://huggingface.co/docs/transformers/ja, with", localized)
+        self.assertIn("start at https://huggingface.co/docs/transformers/ja/llms.txt (", localized)
         self.assertIn("Fetch https://huggingface.co/docs/transformers/v5.0.0/ja/llms.txt", localized)
 
     def test_main_and_non_module_pointers_have_no_version_note(self):

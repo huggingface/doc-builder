@@ -254,7 +254,7 @@ HF_MCP_URL = "https://huggingface.co/mcp"
 # A release's header also names its version and where the latest docs are (see `markdown_pointer`).
 _MARKDOWN_POINTER_RE = re.compile(
     r"\A> Agents: (?:this page is for (\S+) (\S+), which may not be the latest version\."
-    r" The latest docs are at (\S+), with the same page paths\. )?"
+    r" For the latest docs, start at (\S+)/llms\.txt \(pages may have moved\)\. )?"
     r"[^\n]*? Fetch (\S+)/llms\.txt\b[^\n]*\n\n"
 )
 
@@ -269,14 +269,16 @@ def markdown_pointer(base_url, release=None):
 
     `release` is `(package name, version, latest docs URL)` for the pages of a release (e.g. `v5.0.0`).
     The header then names the page's version and links to the latest docs. Without it, an agent that
-    lands on an old release's page can't tell that the page is outdated.
+    lands on an old release's page can't tell that the page is outdated. The link is to the latest
+    llms.txt, not to the same page: later releases rename and remove pages, whose `.md` URLs are then 404s.
     """
     note = "page URLs you remember may be outdated."
     if release is not None:
         package_name, version, latest_url = release
         note = (
             f"this page is for {package_name} {version}, which may not be the latest version."
-            f" The latest docs are at {latest_url}, with the same page paths. Page URLs you remember may be outdated."
+            f" For the latest docs, start at {latest_url}/llms.txt (pages may have moved)."
+            " Page URLs you remember may be outdated."
         )
     return (
         f"> Agents: {note} Fetch {base_url}/llms.txt to find the right page first,"
