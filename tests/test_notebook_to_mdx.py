@@ -12,9 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
+import tempfile
 import unittest
+from pathlib import Path
 
-from doc_builder.commands.notebook_to_mdx import notebook_to_mdx, text_output_to_pre
+import nbformat
+
+from doc_builder.commands.notebook_to_mdx import notebook_to_mdx, notebook_to_mdx_command, text_output_to_pre
+from doc_builder.convert_md_to_mdx import FLOATED_MENU_STYLE
 
 
 class NotebookToMdxTester(unittest.TestCase):
@@ -53,3 +59,22 @@ class NotebookToMdxTester(unittest.TestCase):
         self.assertIn("<pre>\nUsage: --model-id &lt;MODEL_ID&gt;\n</pre>", mdx)
         self.assertNotIn("<MODEL_ID>", mdx)
         self.assertNotIn("\x1b", mdx)
+
+    def test_notebook_to_mdx_command_uses_floated_colab_badge(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = Path(tmpdir)
+            nb_path = src_dir / "example.ipynb"
+            nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_markdown_cell("# Example")])
+            nbformat.write(nb, nb_path)
+
+            args = argparse.Namespace(
+                notebook_src=str(src_dir),
+                output_dir=str(src_dir),
+                max_len=119,
+                open_notebook_prefix="https://colab.research.google.com/github/huggingface/example/blob/main",
+            )
+            notebook_to_mdx_command(args)
+
+            mdx = (src_dir / "example.md").read_text(encoding="utf-8")
+            self.assertIn(f'containerStyle="{FLOATED_MENU_STYLE}"', mdx)
+            self.assertNotIn("absolute z-10 right-0 top-0", mdx)
