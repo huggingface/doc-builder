@@ -125,6 +125,30 @@ class BuildDocTester(unittest.TestCase):
         expected_result = '>>> from transformers import AutoModel\n\n>>> model = AutoModel("bert-base-cased")\noutput'
         self.assertEqual(format_code_example(code_with_output, max_len=119), (expected_result, ""))
 
+    def test_format_code_example_compound_statements(self):
+        for code in [
+            ">>> if x:\n...     y = 1\n... elif z:\n...     y = 2\n... else:\n...     y = 3",
+            ">>> try:\n...     y = 1\n... except ValueError:\n...     y = 2\n... finally:\n...     z = 3",
+        ]:
+            self.assertEqual(format_code_example(code, max_len=119), (code, ""))
+            # Examples with the wrong prompt are fixed
+            wrong_prompts = re.sub(r"^\.\.\. (?=\w)", ">>> ", code, flags=re.MULTILINE)
+            self.assertNotEqual(wrong_prompts, code)
+            self.assertEqual(format_code_example(wrong_prompts, max_len=119), (code, ""))
+
+        # Names starting with a keyword are new statements
+        code = ">>> x = 1\n>>> else_value = 2"
+        self.assertEqual(format_code_example(code, max_len=119), (code, ""))
+
+    def test_format_code_example_triple_quotes(self):
+        multi_line = '>>> x = """a\n... b\n... """\n>>> y = 1'
+        one_line = '>>> x = """a"""\n>>> y = 1'
+        for code in [multi_line, one_line]:
+            self.assertEqual(format_code_example(code, max_len=119), (code, ""))
+            self.assertEqual(
+                format_code_example(code, max_len=119, in_docstring=True), (code.replace('"""', "'''"), "")
+            )
+
     def test_format_text(self):
         text = "This is an example text   that will \nbe used in\n  these examples. "
         clean_text = re.sub(r"\s+", " ", text).strip()

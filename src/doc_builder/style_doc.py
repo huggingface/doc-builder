@@ -33,6 +33,8 @@ _re_docstyle_ignore = re.compile(r"#\s*docstyle-ignore")
 _re_tip = re.compile(r"^\s*</?Tip(>|\s+warning={true}>)\s*$")
 # Re pattern that catches markdown blockquote lines.
 _re_blockquote = re.compile(r"^\s*>\s?.*$")
+# Re pattern that catches unindented lines continuing a compound statement (these can't start a new statement).
+_re_compound_continuation = re.compile(r"^(elif|else|except|finally)\b")
 
 DOCTEST_PROMPTS = [">>>", "..."]
 
@@ -183,7 +185,11 @@ def format_code_example(code: str, max_len: int, in_docstring: bool = False):
             if has_doctest and not is_empty_line(line):
                 prefix = (
                     "... "
-                    if line.startswith(" ") or line[0] in [")", "]", "}"] or in_triple_quotes or in_decorator
+                    if line.startswith(" ")
+                    or line[0] in [")", "]", "}"]
+                    or _re_compound_continuation.search(line) is not None
+                    or in_triple_quotes
+                    or in_decorator
                     else ">>> "
                 )
             else:
@@ -191,7 +197,9 @@ def format_code_example(code: str, max_len: int, in_docstring: bool = False):
             indent_str = "" if is_empty_line(line) else (" " * indent)
             formatted_lines.append(indent_str + prefix + line)
 
-            if '"""' in line:
+            # Triple quotes opened and closed on the same line don't change the state. We look for both kinds as """ is
+            # replaced by ''' in docstrings.
+            if (line.count('"""') + line.count("'''")) % 2 == 1:
                 in_triple_quotes = not in_triple_quotes
             if line.startswith(" "):
                 in_decorator = False
