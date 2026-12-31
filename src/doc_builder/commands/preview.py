@@ -62,21 +62,31 @@ if is_watchdog_available():
             if is_valid:
                 self.build(src_path, relative_path)
 
-        def transform_path(self, event):
+        def on_moved(self, event):
+            super().on_moved(event)
+            # Atomic saves replace a document by renaming a temporary file into place.
+            is_valid, src_path, relative_path = self.transform_path(event, event.dest_path)
+            if is_valid:
+                self.build(src_path, relative_path)
+
+        def transform_path(self, event, src_path=None):
             """
             Check if a file is a doc file (mdx, or py file used as autodoc).
             If so, returns mdx file path.
             """
-            src_path = event.src_path
-            parent_path_absolute = str(Path(self.args.path_to_docs).absolute())
-            relative_path = event.src_path[len(parent_path_absolute) + 1 :]
-            is_valid_file = False
-            if not event.is_directory:
-                if src_path.endswith(".py") and src_path in self.source_files_mapping:
-                    src_path = self.source_files_mapping[src_path]
-                if src_path.endswith((".mdx", ".md")):
-                    is_valid_file = True
-            return is_valid_file, src_path, relative_path
+            src_path = event.src_path if src_path is None else src_path
+            if event.is_directory:
+                return False, src_path, None
+            if src_path.endswith(".py") and src_path in self.source_files_mapping:
+                src_path = self.source_files_mapping[src_path]
+            if not src_path.endswith((".mdx", ".md")):
+                return False, src_path, None
+            # The watcher observes the entire Git checkout, not just the documentation directory.
+            try:
+                relative_path = Path(src_path).resolve().relative_to(Path(self.args.path_to_docs).resolve())
+            except ValueError:
+                return False, src_path, None
+            return True, src_path, str(relative_path)
 
         def build(self, src_path, relative_path):
             """
