@@ -23,6 +23,7 @@ import nbformat
 from PIL import Image
 from tqdm import tqdm
 
+from ..convert_md_to_mdx import NOTEBOOK_SOURCE_MARKER
 from ..style_doc import format_code_example
 
 # CSI sequences (colors, cursor control like `\x1b[?25h`) and OSC sequences (e.g. terminal titles).
@@ -115,6 +116,9 @@ def notebook_to_mdx_command(args):
             colab_link = f"{args.open_notebook_prefix}/{str(relative_path)}"
             colab_link_component = f'<DocNotebookDropdown classNames="absolute z-10 right-0 top-0" options={{[{{label: "Google Colab", value: "{colab_link}"}}]}} />'
             mdx_content = f"{colab_link_component}\n\n" + mdx_content
+
+        if dest_file_path.parent == notebook_path.parent:
+            mdx_content = NOTEBOOK_SOURCE_MARKER + mdx_content
 
         with open(dest_file_path, "w", encoding="utf-8") as f:
             f.write(mdx_content)
