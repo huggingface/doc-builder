@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import tempfile
+from pathlib import Path
 
 from .convert_rst_to_mdx import parse_rst_docstring, remove_indent
 
@@ -29,6 +30,9 @@ FLOATED_MENU_STYLE = (
     "float: inline-end; margin-inline-start: 10px; display: inline-flex; position: relative; z-index: 10;"
 )
 COPY_MENU_SNIPPET = f'<CopyLLMTxtMenu containerStyle="{FLOATED_MENU_STYLE}"></CopyLLMTxtMenu>\n\n'
+
+# Written by notebook-to-mdx for Markdown generated beside its notebook source.
+NOTEBOOK_SOURCE_MARKER = "<!--HF DOCBUILD NOTEBOOK SOURCE-->\n\n"
 
 _FLOAT_RIGHT_BLOCK_PATTERN = re.compile(
     r"(<div\s+style=\"float:\s*right[^>]*>.*?</div>\s*)+$", flags=re.IGNORECASE | re.DOTALL
@@ -55,6 +59,13 @@ def convert_md_to_mdx(md_text, page_info):
     Convert a document written in md to mdx.
     """
     from .utils import markdown_meta_description
+
+    edit_page_info = page_info
+    if md_text.startswith(NOTEBOOK_SOURCE_MARKER):
+        md_text = md_text[len(NOTEBOOK_SOURCE_MARKER) :]
+        if "path" in page_info and Path(page_info["path"]).suffix == ".md":
+            # Only the edit link points to the notebook; other processing still uses the Markdown path.
+            edit_page_info = {**page_info, "path": Path(page_info["path"]).with_suffix(".ipynb")}
 
     processed_md = add_copy_menu_before_first_h1(process_md(md_text, page_info))
     # huggingface.co reads the page's title and description from hf:doc:metadata
@@ -121,7 +132,7 @@ HF_DOC_BODY_START
 
 """
         + processed_md
-        + edit_on_github(page_info)
+        + edit_on_github(edit_page_info)
         + """
 
 <!--HF DOCBUILD BODY END-->
